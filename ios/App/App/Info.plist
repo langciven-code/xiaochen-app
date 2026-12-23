@@ -26,6 +26,8 @@
 	<string>小宸需要定位权限,才能显示你和TA的距离</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>小宸需要在后台也能定位,才能在你锁屏或切后台时继续同步位置给TA</string>
+	<key>NSMotionUsageDescription</key>
+	<string>小宸需要读取步数,才能和TA互相看到今天走了多少步</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>
