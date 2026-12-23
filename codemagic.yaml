@@ -16,6 +16,24 @@ workflows:
         script: npm ci
       - name: Capacitor sync (iOS)
         script: npx cap sync ios
+      - name: Register custom native plugins (cap sync 不会自动加没发npm包的插件)
+        script: |
+          python3 -c "
+          import json
+          path = 'ios/App/App/capacitor.config.json'
+          with open(path) as f:
+              cfg = json.load(f)
+          custom = ['StepCounterPlugin']
+          lst = cfg.get('packageClassList', [])
+          for name in custom:
+              if name not in lst:
+                  lst.append(name)
+          cfg['packageClassList'] = lst
+          with open(path, 'w') as f:
+              json.dump(cfg, f, indent='\t')
+              f.write('\n')
+          print('packageClassList:', lst)
+          "
       - name: List schemes (diagnostic)
         script: |
           cd ios/App
