@@ -1,0 +1,12 @@
+{
+  "appId": "com.langchen.xiaochen",
+  "appName": "小宸",
+  "webDir": "www",
+  "server": {
+    "url": "https://web-production-97c5f4a1.up.railway.app/app",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

@@ -1,0 +1,59 @@
+name: Build unsigned iOS ipa
+
+# 手动触发,或者每次推到 main 分支自动跑一次。
+# 产出一个"未签名"的 .ipa —— 不碰任何 Apple 账号、不处理证书/描述文件,
+# 签名这步交给 AltStore 在装到手机那一刻去做。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install npm deps
+        run: npm ci
+
+      - name: Capacitor sync (iOS)
+        run: npx cap sync ios
+
+      - name: List schemes (diagnostic, helps debug if the next step fails)
+        working-directory: ios/App
+        run: xcodebuild -project App.xcodeproj -list
+
+      - name: Build unsigned .app (Debug, no code signing)
+        working-directory: ios/App
+        run: |
+          xcodebuild -project App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package as unsigned .ipa
+        working-directory: ios/App
+        run: |
+          set -e
+          APP_PATH="build/Build/Products/Debug-iphoneos/App.app"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -y xiaochen-unsigned.ipa Payload
+          mkdir -p ../../artifact
+          mv xiaochen-unsigned.ipa ../../artifact/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiaochen-unsigned-ipa
+          path: artifact/xiaochen-unsigned.ipa
+          retention-days: 14
