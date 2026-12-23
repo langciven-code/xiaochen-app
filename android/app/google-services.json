@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "2918107084",
+    "project_id": "xiaochen-19e2e",
+    "storage_bucket": "xiaochen-19e2e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:2918107084:android:92ce266fd69355def87f69",
+        "android_client_info": {
+          "package_name": "com.langchen.xiaochen"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCGoi02w-DlmDQf8O3AKs_mVOJnBYeyTPI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
