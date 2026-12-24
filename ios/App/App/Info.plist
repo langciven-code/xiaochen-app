@@ -29,7 +29,9 @@
 	<key>NSMotionUsageDescription</key>
 	<string>小宸需要读取步数,才能和TA互相看到今天走了多少步</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>小宸需要用麦克风,才能给TA发语音消息</string>
+	<string>小宸需要用麦克风,才能给TA发语音消息和语音/视频通话</string>
+	<key>NSCameraUsageDescription</key>
+	<string>小宸需要用摄像头,才能和TA视频通话</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>
