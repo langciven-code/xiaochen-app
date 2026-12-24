@@ -1,32 +1,41 @@
 import ReplayKit
 import UIKit
 import CoreImage
+import Network
 
 // 系统投屏扩展:苹果不让 App 自己偷偷录屏,必须走这个独立进程。
-// 它只负责把每一帧画面写进 App Group 共享目录,再用 Darwin 通知喊主 App 来读——
-// 这个进程和主 App 是完全分开跑的,不能直接共享内存/直接调用对方代码。
-let xcAppGroupID = "group.com.langchen.xiaochen"
-let xcFramePath = "screenshare_frame.jpg"
-let xcDarwinFrame = "com.langchen.xiaochen.screenshare.frame"
-let xcDarwinStarted = "com.langchen.xiaochen.screenshare.started"
-let xcDarwinStopped = "com.langchen.xiaochen.screenshare.stopped"
+// 第一版用 App Group 共享文件夹传画面,结果免费开发者账号签名把这个权限
+// 悄悄阉割掉了(装上不报错,但两边进程读写同一个共享目录完全不通)。
+// 改用本地回环 socket(127.0.0.1)直连主 App——这条路是普通网络连接,
+// 不需要任何实体权限,免费账号也不会被阉割。
+private let xcSharePort: UInt16 = 57931
 
 class SampleHandler: RPBroadcastSampleHandler {
     private let ciContext = CIContext()
     private var lastWrite: CFTimeInterval = 0
     // 投屏不需要很高帧率,8fps 省电省流量,够看清对方在干嘛了
     private let minInterval: CFTimeInterval = 1.0 / 8.0
+    private var connection: NWConnection?
+    private var connectionReady = false
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
-        postDarwin(xcDarwinStarted)
+        let conn = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: xcSharePort)!, using: .tcp)
+        conn.stateUpdateHandler = { [weak self] state in
+            if case .ready = state { self?.connectionReady = true }
+        }
+        conn.start(queue: .main)
+        connection = conn
     }
 
     override func broadcastFinished() {
-        postDarwin(xcDarwinStopped)
+        connection?.cancel()
+        connection = nil
+        connectionReady = false
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
         guard sampleBufferType == .video else { return }
+        guard connectionReady, let connection = connection else { return }
         let now = CACurrentMediaTime()
         guard now - lastWrite >= minInterval else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
@@ -40,29 +49,11 @@ class SampleHandler: RPBroadcastSampleHandler {
         guard let cgImage = ciContext.createCGImage(scaled, from: scaled.extent) else { return }
         let uiImage = UIImage(cgImage: cgImage)
         guard let jpeg = uiImage.jpegData(compressionQuality: 0.5) else { return }
-        guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: xcAppGroupID) else { return }
 
-        let finalURL = containerURL.appendingPathComponent(xcFramePath)
-        let tmpURL = containerURL.appendingPathComponent(xcFramePath + ".tmp")
-        do {
-            try jpeg.write(to: tmpURL, options: .atomic)
-            if FileManager.default.fileExists(atPath: finalURL.path) {
-                _ = try FileManager.default.replaceItemAt(finalURL, withItemAt: tmpURL)
-            } else {
-                try FileManager.default.moveItem(at: tmpURL, to: finalURL)
-            }
-            lastWrite = now
-            postDarwin(xcDarwinFrame)
-        } catch {
-            // 单帧写失败不致命,等下一帧重试就行,没必要让整个投屏崩掉
-        }
-    }
-
-    private func postDarwin(_ name: String) {
-        CFNotificationCenterPostNotification(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName(name as CFString),
-            nil, nil, true
-        )
+        var lenBE = UInt32(jpeg.count).bigEndian
+        var payload = Data(bytes: &lenBE, count: 4)
+        payload.append(jpeg)
+        connection.send(content: payload, completion: .contentProcessed({ _ in }))
+        lastWrite = now
     }
 }

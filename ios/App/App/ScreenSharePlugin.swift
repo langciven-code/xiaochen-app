@@ -1,15 +1,14 @@
 import Capacitor
 import ReplayKit
+import Network
 import UIKit
 
-// 投屏功能的"主App那一半":负责弹出系统投屏选择器,
-// 并通过 Darwin 通知接收 BroadcastExt 扩展(单独进程)写进共享目录的每一帧,
-// 转成 base64 扔给网页那边,网页画进 canvas 再接到通话的视频轨道里。
-private let xcAppGroupID = "group.com.langchen.xiaochen"
-private let xcFramePath = "screenshare_frame.jpg"
-private let xcDarwinFrame = "com.langchen.xiaochen.screenshare.frame"
-private let xcDarwinStarted = "com.langchen.xiaochen.screenshare.started"
-private let xcDarwinStopped = "com.langchen.xiaochen.screenshare.stopped"
+// 投屏功能的"主App那一半"。
+// 第一版靠 App Group 共享文件夹 + Darwin 通知互传,结果免费开发者账号签名
+// 把 App Group 这个权限悄悄阉割了,两边进程完全读不到同一份文件。
+// 改成本地回环 socket(127.0.0.1):监听一个端口,投屏扩展那边连过来,
+// 直接在两个进程之间长连接传数据,不依赖任何需要额外授权的实体权限。
+private let xcSharePort: UInt16 = 57931
 
 @objc(ScreenSharePlugin)
 public class ScreenSharePlugin: CAPPlugin, CAPBridgedPlugin {
@@ -20,10 +19,13 @@ public class ScreenSharePlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     private var pickerView: RPSystemBroadcastPickerView?
-    private var isObserving = false
+    private var listener: NWListener?
+    private var activeConnection: NWConnection?
+    private var recvBuffer: [UInt8] = []
+    private var expectedLength: Int?
 
     override public func load() {
-        startObserving()
+        startListening()
     }
 
     @objc func showPicker(_ call: CAPPluginCall) {
@@ -47,34 +49,74 @@ public class ScreenSharePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private func startObserving() {
-        guard !isObserving else { return }
-        isObserving = true
-        let center = CFNotificationCenterGetDarwinNotifyCenter()
-        let observer = Unmanaged.passUnretained(self).toOpaque()
-        let callback: CFNotificationCallback = { _, observerPtr, name, _, _ in
-            guard let observerPtr = observerPtr, let name = name else { return }
-            let plugin = Unmanaged<ScreenSharePlugin>.fromOpaque(observerPtr).takeUnretainedValue()
-            plugin.handleDarwinNotification(name.rawValue as String)
+    private func startListening() {
+        guard listener == nil else { return }
+        do {
+            let l = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: xcSharePort)!)
+            l.newConnectionHandler = { [weak self] conn in
+                self?.acceptConnection(conn)
+            }
+            l.start(queue: .main)
+            listener = l
+        } catch {
+            NSLog("ScreenSharePlugin: failed to start listener: \(error)")
         }
-        CFNotificationCenterAddObserver(center, observer, callback, xcDarwinFrame as CFString, nil, .deliverImmediately)
-        CFNotificationCenterAddObserver(center, observer, callback, xcDarwinStarted as CFString, nil, .deliverImmediately)
-        CFNotificationCenterAddObserver(center, observer, callback, xcDarwinStopped as CFString, nil, .deliverImmediately)
     }
 
-    private func handleDarwinNotification(_ name: String) {
-        switch name {
-        case xcDarwinFrame:
-            guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: xcAppGroupID) else { return }
-            let url = containerURL.appendingPathComponent(xcFramePath)
-            guard let data = try? Data(contentsOf: url) else { return }
+    private func acceptConnection(_ conn: NWConnection) {
+        // 同一时间只服务一路投屏,新连接进来就把旧的换掉
+        activeConnection?.cancel()
+        recvBuffer = []
+        expectedLength = nil
+        activeConnection = conn
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self = self else { return }
+            switch state {
+            case .ready:
+                self.notifyListeners("started", data: [:])
+            case .cancelled, .failed:
+                if self.activeConnection === conn {
+                    self.activeConnection = nil
+                    self.notifyListeners("stopped", data: [:])
+                }
+            default:
+                break
+            }
+        }
+        conn.start(queue: .main)
+        receiveMore(conn)
+    }
+
+    private func receiveMore(_ conn: NWConnection) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self = self else { return }
+            if let data = data, !data.isEmpty {
+                self.recvBuffer.append(contentsOf: data)
+                self.drainBuffer()
+            }
+            if isComplete || error != nil {
+                conn.cancel()
+                return
+            }
+            self.receiveMore(conn)
+        }
+    }
+
+    private func drainBuffer() {
+        while true {
+            if expectedLength == nil {
+                guard recvBuffer.count >= 4 else { return }
+                let b = recvBuffer
+                let len = (UInt32(b[0]) << 24) | (UInt32(b[1]) << 16) | (UInt32(b[2]) << 8) | UInt32(b[3])
+                expectedLength = Int(len)
+                recvBuffer.removeFirst(4)
+            }
+            guard let need = expectedLength, recvBuffer.count >= need else { return }
+            let frameBytes = Array(recvBuffer.prefix(need))
+            recvBuffer.removeFirst(need)
+            expectedLength = nil
+            let data = Data(frameBytes)
             self.notifyListeners("frame", data: ["b64": data.base64EncodedString()])
-        case xcDarwinStarted:
-            self.notifyListeners("started", data: [:])
-        case xcDarwinStopped:
-            self.notifyListeners("stopped", data: [:])
-        default:
-            break
         }
     }
 }
