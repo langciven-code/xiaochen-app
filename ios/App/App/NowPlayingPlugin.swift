@@ -88,7 +88,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func resumeAfterInterruption() {
         guard wantPlaying else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self = self, self.wantPlaying, let p = self.player else { return }
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
             try? AVAudioSession.sharedInstance().setActive(true, options: [])
