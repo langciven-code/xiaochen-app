@@ -51,10 +51,24 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
                   let type = AVAudioSession.InterruptionType(rawValue: typeValue)
             else { return }
             if type == .ended && self.wantPlaying {
-                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-                try? AVAudioSession.sharedInstance().setActive(true, options: [])
-                self.player?.play()
-                self.updateNowPlayingState()
+                // 锁屏/解锁这类中断结束的瞬间,音频路由往往还没真正切换稳(立刻重新play
+                // 容易出现"听不见/有底噪"这种过渡期杂音),稍微等一下再续播,
+                // 而且只试一次不保险,失败了自己多重试几次,不用靠用户再点一下。
+                self.resumeAfterInterruption(retriesLeft: 4)
+            }
+        }
+    }
+
+    private func resumeAfterInterruption(retriesLeft: Int) {
+        guard wantPlaying else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self = self, self.wantPlaying, let p = self.player else { return }
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+            try? AVAudioSession.sharedInstance().setActive(true, options: [])
+            p.play()
+            self.updateNowPlayingState()
+            if p.rate == 0 && retriesLeft > 0 {
+                self.resumeAfterInterruption(retriesLeft: retriesLeft - 1)
             }
         }
     }
