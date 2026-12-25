@@ -21,10 +21,49 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     private var didSetupCommands = false
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private var silentBuffer: AVAudioPCMBuffer?
 
     override public func load() {
         setupRemoteCommands()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        setupSilentKeepAlive()
+    }
+
+    // 关键:WKWebView里的<audio>标签实际播放音频是在WebKit自己的WebContent子进程里,
+    // 跟主App进程的AVAudioSession是两码事——我们在主App这边怎么设置session,
+    // 都影响不到真正出声音的那个进程,系统该把锁屏播放条判给谁、该不该让App在后台
+    // 保活,看的是"主App进程自己有没有一个真正在播放的音频会话"。
+    // 解法是老办法:主App进程自己用AVAudioEngine播一段静音(不发出声音),
+    // 这样主App自己就是"正在播放音频的App",锁屏播放条、后台保活就都跟webview
+    // 里实际放的那首歌没关系了,只要JS这边告诉我们"正在播"就把这个静音也播起来。
+    // 静音是代码里现生成的一小段PCM静音buffer,不需要打包音频文件进Xcode工程,
+    // 也就不会重蹈"插件忘记加进工程"那个坑。
+    private func setupSilentKeepAlive() {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+        let frameCount = AVAudioFrameCount(format.sampleRate) // 1秒静音,循环播放
+        guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return }
+        buf.frameLength = frameCount
+        if let data = buf.floatChannelData { memset(data[0], 0, Int(frameCount) * MemoryLayout<Float>.size) }
+        silentBuffer = buf
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        engine.mainMixerNode.outputVolume = 0.0001 // 实际静音,但要>0,有些系统版本对音量为0的会话判定不算"真的在播"
+    }
+
+    private func startSilentKeepAlive() {
+        guard let buf = silentBuffer else { return }
+        if !engine.isRunning { try? engine.start() }
+        if !player.isPlaying {
+            player.scheduleBuffer(buf, at: nil, options: .loops, completionHandler: nil)
+            player.play()
+        }
+    }
+
+    private func stopSilentKeepAlive() {
+        player.stop()
+        engine.stop()
     }
 
     private func setupRemoteCommands() {
@@ -84,6 +123,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
         // 重新把category也断言一遍,不能只activate,确保WebKit抢完之后我们能抢回来。
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true, options: [])
+        if playing { startSilentKeepAlive() } else { stopSilentKeepAlive() }
 
         let info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
@@ -97,6 +137,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func clear(_ call: CAPPluginCall) {
+        stopSilentKeepAlive()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         call.resolve()
