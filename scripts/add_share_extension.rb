@@ -19,6 +19,7 @@ else
   ext_target = project.new_target(:app_extension, EXT_NAME, :ios, '16.0')
 
   ext_target.build_configurations.each do |config|
+    config.build_settings['PRODUCT_NAME'] = '$(TARGET_NAME)'
     config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = BUNDLE_ID
     config.build_settings['SWIFT_VERSION'] = '5.0'
     config.build_settings['GENERATE_INFOPLIST_FILE'] = 'NO'
