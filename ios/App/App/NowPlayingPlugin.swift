@@ -2,114 +2,38 @@ import Capacitor
 import MediaPlayer
 import AVFoundation
 
-// "一起听"锁屏/控制中心播放条:用 MPNowPlayingInfoCenter 把当前歌曲信息发布出去,
-// 用 MPRemoteCommandCenter 接收锁屏/耳机/控制中心发来的播放/暂停/切歌指令,
-// 转成事件回传给JS(pwa.html里再去调真正的 ltTogglePause / ltPlayAdjacent)。
-// 这俩API不跨进程、不需要App Group,靠的是App自己declare的"audio"后台模式,
-// 跟widget/ShareExtension完全独立,风险很低。
+// "一起听"锁屏/控制中心播放条:之前的做法是让WKWebView的<audio>标签出真正的声音,
+// 主App进程另外搞一个AVAudioEngine播"听不见的音频"来骗系统"我有在播放"——
+// 结果WKWebView自己的WebContent子进程有一份独立的AVAudioSession,系统到底把
+// "Now Playing"判给谁,看的是哪个会话最近被激活,不是看谁的nowPlayingInfo字典更全,
+// 所以WebKit那边一直在跟我们抢,播放条才会"有时候有有时候没有/算了还得手动点"。
 //
-// (只读小组件上原本想做切歌/播放暂停按钮,用Darwin通知"敲门"主App——实测不可靠,已放弃,
-// widget那边改成纯显示了。)
-
+// 真正的解法:iOS上干脆别让<audio>标签出声音了,音频文件下载下来之后,整个真实的
+// 播放都交给这里的原生AVPlayer来做——这样主App进程自己就是唯一一个真的在出声音的
+// AVAudioSession,不存在"抢"的问题。JS那边改成:下载歌曲字节(网盘鉴权还是在JS这边,
+// 原生不用管认证),转base64传进来,这边落地成本地临时文件再用AVPlayer播。
 @objc(NowPlayingPlugin)
 public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "NowPlayingPlugin"
     public let jsName = "NowPlaying"
     public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "clear", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "load", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "play", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pause", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "seekTo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
     ]
 
     private var didSetupCommands = false
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
-    private var silentBuffer: AVAudioPCMBuffer?
-    private var wantPlaying = false // JS最后一次说的"是否在播",中断恢复后要照着这个state自己续上
+    private var player: AVPlayer?
+    private var timeObserver: Any?
+    private var loadGen = 0 // 切歌很快时,防止上一首歌的时间回调/播完通知跑到新歌头上
+    private var currentTempURL: URL?
+    private var title = "", artist = ""
 
     override public func load() {
         setupRemoteCommands()
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        setupSilentKeepAlive()
-        setupInterruptionRecovery()
-    }
-
-    // 关键:WKWebView里的<audio>标签实际播放音频是在WebKit自己的WebContent子进程里,
-    // 跟主App进程的AVAudioSession是两码事——我们在主App这边怎么设置session,
-    // 都影响不到真正出声音的那个进程,系统该把锁屏播放条判给谁、该不该让App在后台
-    // 保活,看的是"主App进程自己有没有一个真正在播放的音频会话"。
-    // 解法是老办法:主App进程自己用AVAudioEngine播一段极小声量的音频(听不出来,
-    // 但不是数字静音),这样主App自己就是"正在播放音频的App",锁屏播放条、后台保活
-    // 就都跟webview里实际放的那首歌没关系了,只要JS这边告诉我们"正在播"就把这个也播起来。
-    private func setupSilentKeepAlive() {
-        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
-        let frameCount = AVAudioFrameCount(format.sampleRate) // 1秒一循环
-        guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return }
-        buf.frameLength = frameCount
-        // 实测纯数字静音(全0采样)会被iOS判成"假装在播放"而被系统悄悄掐掉,
-        // 表现就是"有时候有有时候没有"——时灵时不灵。换成一段振幅极小的正弦波
-        // (真的有信号,只是响度低到人耳听不见),iOS就不会再把它当成作弊的静音了。
-        if let data = buf.floatChannelData {
-            let freq: Float = 1000, amp: Float = 0.00003
-            for i in 0..<Int(frameCount) {
-                data[0][i] = amp * sinf(2 * .pi * freq * Float(i) / Float(format.sampleRate))
-            }
-        }
-        silentBuffer = buf
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
-        engine.mainMixerNode.outputVolume = 1.0 // 响度已经在波形振幅里压得很低了,这里不用再额外调小
-    }
-
-    // 实测第一次调用时偶尔会失败(session刚setActive那一瞬间,路由还没真正切换好,
-    // engine.start()会抛一次性的错误),之前失败了就直接放弃,导致"锁屏播放条有时候
-    // 要点两下才出来"——用户手动点一下控制中心、再点一下App里的播放键,相当于帮我们
-    // 又重试了一次。现在失败了就自己延迟重试,不用再靠用户手动点两次。
-    private func startSilentKeepAlive(retriesLeft: Int = 3) {
-        wantPlaying = true
-        guard let buf = silentBuffer else { return }
-        do {
-            try AVAudioSession.sharedInstance().setActive(true, options: [])
-            if !engine.isRunning { try engine.start() }
-        } catch {
-            if retriesLeft > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                    guard let self = self, self.wantPlaying else { return }
-                    self.startSilentKeepAlive(retriesLeft: retriesLeft - 1)
-                }
-            }
-            return
-        }
-        if !player.isPlaying {
-            player.scheduleBuffer(buf, at: nil, options: .loops, completionHandler: nil)
-            player.play()
-        }
-    }
-
-    private func stopSilentKeepAlive() {
-        wantPlaying = false
-        player.stop()
-        engine.stop()
-    }
-
-    // 打电话、Siri插话、别的App抢音频这类"中断"过去之后,系统不会帮我们自动把
-    // engine续上,得自己监听中断结束通知,该继续播的话自己重新启动一次。
-    // 这也是之前"有时候有有时候没有"的另一半原因:中断一结束就彻底哑火了,
-    // 一直要等到下一次JS主动调update才会被叫醒。
-    private func setupInterruptionRecovery() {
-        NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
-        ) { [weak self] note in
-            guard let self = self,
-                  let info = note.userInfo,
-                  let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  let type = AVAudioSession.InterruptionType(rawValue: typeValue)
-            else { return }
-            if type == .ended && self.wantPlaying {
-                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                self.startSilentKeepAlive()
-            }
-        }
     }
 
     private func setupRemoteCommands() {
@@ -119,17 +43,24 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
 
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
+            self?.player?.play()
+            self?.updateNowPlayingState()
             self?.notifyListeners("command", data: ["action": "play"])
             return .success
         }
         center.pauseCommand.isEnabled = true
         center.pauseCommand.addTarget { [weak self] _ in
+            self?.player?.pause()
+            self?.updateNowPlayingState()
             self?.notifyListeners("command", data: ["action": "pause"])
             return .success
         }
         center.togglePlayPauseCommand.isEnabled = true
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            self?.notifyListeners("command", data: ["action": "toggle"])
+            guard let self = self, let p = self.player else { return .success }
+            if p.rate == 0 { p.play() } else { p.pause() }
+            self.updateNowPlayingState()
+            self.notifyListeners("command", data: ["action": "toggle"])
             return .success
         }
         center.nextTrackCommand.isEnabled = true
@@ -144,69 +75,138 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         center.changePlaybackPositionCommand.isEnabled = true
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
-            if let e = event as? MPChangePlaybackPositionCommandEvent {
-                self?.notifyListeners("command", data: ["action": "seek", "positionMs": Int(e.positionTime * 1000)])
-            }
+            guard let self = self, let e = event as? MPChangePlaybackPositionCommandEvent else { return .success }
+            self.player?.seek(to: CMTime(seconds: e.positionTime, preferredTimescale: 1000))
+            self.updateNowPlayingState()
+            self.notifyListeners("command", data: ["action": "seek", "positionMs": Int(e.positionTime * 1000)])
             return .success
         }
     }
 
-    // JS每次切歌/播放/暂停/进度更新都调这个,把当前状态同步进锁屏/控制中心
-    @objc func update(_ call: CAPPluginCall) {
-        let title = call.getString("title") ?? ""
-        let artist = call.getString("artist") ?? WIDGET_LIKE_PEER_NAME_PLACEHOLDER
-        let durationSec = call.getDouble("durationSec") ?? 0
-        let positionSec = call.getDouble("positionSec") ?? 0
-        let playing = call.getBool("playing") ?? false
+    // JS切歌时调这个:base64是已经鉴权下载好的完整音频字节,这边落地成临时文件,
+    // 交给AVPlayer播——落地成文件是因为AVPlayer要吃URL,base64/Data没法直接喂给它。
+    @objc func load(_ call: CAPPluginCall) {
+        guard let base64 = call.getString("base64"), let data = Data(base64Encoded: base64) else {
+            call.reject("音频数据解码失败")
+            return
+        }
+        let mime = call.getString("mime") ?? "audio/mpeg"
+        title = call.getString("title") ?? ""
+        artist = call.getString("artist") ?? "小宸"
+        let ext = mime.contains("wav") ? "wav" : (mime.contains("mp4") || mime.contains("m4a") ? "m4a" : (mime.contains("ogg") ? "ogg" : "mp3"))
 
-        // 系统只在"这个App的音频会话真的是激活状态"时才会把Now Playing卡片放进控制中心/锁屏——
-        // 之前这里从来没激活过session,只设置了category,所以nowPlayingInfo设了也没用,
-        // 播放条根本不会出现。这是播放条没显示的第一个原因。
-        //
-        // 第二个原因:WKWebView里的<audio>标签播放时,WebKit自己会去动态接管/重设共享的
-        // AVAudioSession(有时候会把category改回ambient之类的),我们在load()里只设置了
-        // 一次category,之后WebKit一旦插手就被覆盖掉了,静默失效。所以这里每次update都要
-        // 重新把category也断言一遍,不能只activate,确保WebKit抢完之后我们能抢回来。
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        loadGen += 1
+        let myGen = loadGen
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + ext)
+        do {
+            try data.write(to: tmpURL)
+        } catch {
+            call.reject("写临时文件失败: \(error.localizedDescription)")
+            return
+        }
+        // 上一首歌的临时文件没用了,清掉,不然一直攒在temp目录里
+        if let old = currentTempURL { try? FileManager.default.removeItem(at: old) }
+        currentTempURL = tmpURL
+
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
         try? AVAudioSession.sharedInstance().setActive(true, options: [])
-        if playing { startSilentKeepAlive() } else { stopSilentKeepAlive() }
 
-        let info: [String: Any] = [
-            MPMediaItemPropertyTitle: title,
-            MPMediaItemPropertyArtist: artist,
-            MPMediaItemPropertyPlaybackDuration: durationSec,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: positionSec,
-            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
-        ]
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        // iOS 13+ 光设nowPlayingInfo字典不够,还得显式告诉系统"现在是播放态还是暂停态",
-        // 不设这个的话系统很多情况下压根不渲染控制中心/锁屏那张卡片——之前一直漏了这一步,
-        // 这才是"原生调用明明成功、音频也真在响、但卡片死活不出来"的真正原因。
-        MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
+        if let obs = timeObserver, let oldPlayer = player {
+            oldPlayer.removeTimeObserver(obs)
+            timeObserver = nil
+        }
+        let item = AVPlayerItem(url: tmpURL)
+        let newPlayer = AVPlayer(playerItem: item)
+        player = newPlayer
+        timeObserver = newPlayer.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
+        ) { [weak self] _ in
+            guard let self = self, myGen == self.loadGen else { return }
+            self.pushTimeUpdate()
+        }
+        NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            guard let self = self, myGen == self.loadGen else { return }
+            self.notifyListeners("ended", data: [:])
+        }
+        updateNowPlayingState()
         call.resolve()
     }
 
-    // 没有Mac/Xcode看不了设备日志,只能靠这个从JS那边随时问一句"你现在到底是什么状态",
-    // 用toast直接显示在手机屏幕上,比反复猜原因再编译试快得多。
-    @objc func status(_ call: CAPPluginCall) {
-        let session = AVAudioSession.sharedInstance()
-        call.resolve([
-            "wantPlaying": wantPlaying,
-            "engineRunning": engine.isRunning,
-            "playerPlaying": player.isPlaying,
-            "sessionCategory": session.category.rawValue,
-            "sessionActive": session.isOtherAudioPlaying, // 侧面参考,不是直接的"本会话是否激活"
-            "nowPlayingInfoIsNil": MPNowPlayingInfoCenter.default().nowPlayingInfo == nil,
-        ])
+    @objc func play(_ call: CAPPluginCall) {
+        player?.play()
+        updateNowPlayingState()
+        call.resolve()
     }
 
-    @objc func clear(_ call: CAPPluginCall) {
-        stopSilentKeepAlive()
+    @objc func pause(_ call: CAPPluginCall) {
+        player?.pause()
+        updateNowPlayingState()
+        call.resolve()
+    }
+
+    @objc func seekTo(_ call: CAPPluginCall) {
+        let sec = call.getDouble("positionSec") ?? 0
+        player?.seek(to: CMTime(seconds: sec, preferredTimescale: 1000))
+        pushTimeUpdate()
+        call.resolve()
+    }
+
+    @objc func stop(_ call: CAPPluginCall) {
+        player?.pause()
+        player = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        if let old = currentTempURL {
+            try? FileManager.default.removeItem(at: old)
+            currentTempURL = nil
+        }
         call.resolve()
     }
-}
 
-private let WIDGET_LIKE_PEER_NAME_PLACEHOLDER = "小宸"
+    // 没法接Mac看日志,靠这个从JS随时问一句原生这边AVPlayer的真实状态,方便隔着锁屏核对
+    @objc func getStatus(_ call: CAPPluginCall) {
+        guard let p = player else {
+            call.resolve(["hasPlayer": false])
+            return
+        }
+        let cur = p.currentTime().seconds
+        let dur = p.currentItem?.duration.seconds ?? 0
+        call.resolve([
+            "hasPlayer": true,
+            "currentTime": cur.isFinite ? cur : 0,
+            "duration": dur.isFinite ? dur : 0,
+            "playing": p.rate != 0,
+            "sessionCategory": AVAudioSession.sharedInstance().category.rawValue,
+        ])
+    }
+
+    private func pushTimeUpdate() {
+        guard let p = player else { return }
+        let cur = p.currentTime().seconds
+        let dur = p.currentItem?.duration.seconds ?? 0
+        let curOk = cur.isFinite ? cur : 0
+        let durOk = dur.isFinite ? dur : 0
+        notifyListeners("timeUpdate", data: [
+            "currentTime": curOk,
+            "duration": durOk,
+            "playing": p.rate != 0,
+        ])
+        updateNowPlayingState(elapsed: curOk, duration: durOk)
+    }
+
+    private func updateNowPlayingState(elapsed: Double? = nil, duration: Double? = nil) {
+        guard let p = player else { return }
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        info[MPMediaItemPropertyTitle] = title
+        info[MPMediaItemPropertyArtist] = artist
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed ?? p.currentTime().seconds
+        let d = duration ?? p.currentItem?.duration.seconds
+        if let d = d, d.isFinite { info[MPMediaItemPropertyPlaybackDuration] = d }
+        info[MPNowPlayingInfoPropertyPlaybackRate] = p.rate
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = p.rate != 0 ? .playing : .paused
+    }
+}
