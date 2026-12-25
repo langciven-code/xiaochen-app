@@ -33,8 +33,8 @@ else
   end
 
   group = project.main_group.new_group(EXT_NAME, EXT_NAME)
-  swift_ref = group.new_file(File.join(EXT_NAME, 'ShareViewController.swift'))
-  group.new_file(File.join(EXT_NAME, 'Info.plist'))
+  swift_ref = group.new_file('ShareViewController.swift')
+  group.new_file('Info.plist')
   ext_target.add_file_references([swift_ref])
 
   main_target.add_dependency(ext_target)
