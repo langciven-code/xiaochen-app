@@ -52,7 +52,13 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
         NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            guard let self = self, self.wantPlaying, let p = self.player, p.rate == 0 else { return }
+            // 之前这里卡了个"此刻rate==0才续播"的判断——但didBecomeActive跟系统真正
+            // 把播放摁暂停往往不是同一时刻的事,摁暂停经常是在didBecomeActive之后才
+            // 落地的,导致这个判断总是"来早了",检查的时候还显示在播,实际上马上就要停了,
+            // 结果谁都没管。直接去掉这层判断,只要JS说过该播就一定试一次——
+            // resumeAfterInterruption自己已经有0.8秒延时,到那时候该停的也早停了,
+            // 该续的也能续上,play()打在已经在播的播放器上也无副作用。
+            guard let self = self, self.wantPlaying else { return }
             self.resumeAfterInterruption()
         }
     }
