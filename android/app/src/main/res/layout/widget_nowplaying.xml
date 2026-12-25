@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#FAF5F0"
+    android:padding="14dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="一起听"
+        android:textColor="#A1876A"
+        android:textSize="10sp" />
+
+    <TextView
+        android:id="@+id/np_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="还没人在听歌~"
+        android:textColor="#4A3722"
+        android:textSize="15sp"
+        android:textStyle="bold"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/np_artist"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="#A1876A"
+        android:textSize="11sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal"
+        android:gravity="center_vertical|bottom">
+
+        <ImageButton
+            android:id="@+id/np_btn_prev"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@null"
+            android:src="@android:drawable/ic_media_previous"
+            android:contentDescription="上一首" />
+
+        <ImageButton
+            android:id="@+id/np_btn_toggle"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="10dp"
+            android:background="@null"
+            android:src="@android:drawable/ic_media_play"
+            android:contentDescription="播放/暂停" />
+
+        <ImageButton
+            android:id="@+id/np_btn_next"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="10dp"
+            android:background="@null"
+            android:src="@android:drawable/ic_media_next"
+            android:contentDescription="下一首" />
+    </LinearLayout>
+
+</LinearLayout>

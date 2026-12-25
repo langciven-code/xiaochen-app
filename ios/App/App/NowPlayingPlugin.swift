@@ -7,6 +7,25 @@ import AVFoundation
 // 转成事件回传给JS(pwa.html里再去调真正的 ltTogglePause / ltPlayAdjacent)。
 // 这俩API不跨进程、不需要App Group,靠的是App自己declare的"audio"后台模式,
 // 跟widget/ShareExtension完全独立,风险很低。
+//
+// 只读小组件上的切歌/播放暂停按钮也走这里:widget扩展用Darwin通知(CFNotificationCenter)
+// "敲一下门",不需要App Group——这几个通知名字跟XiaochenWidget.swift里的必须完全一致,
+// 改一边记得改另一边。
+private let NP_DARWIN_NEXT = "com.langchen.xiaochen.np.next" as CFString
+private let NP_DARWIN_PREVIOUS = "com.langchen.xiaochen.np.previous" as CFString
+private let NP_DARWIN_TOGGLE = "com.langchen.xiaochen.np.toggle" as CFString
+
+private func npDarwinCallback(center: CFNotificationCenter?, observer: UnsafeMutableRawPointer?, name: CFNotificationName?, object: UnsafeRawPointer?, userInfo: CFDictionary?) {
+    guard let observer = observer, let name = name else { return }
+    let plugin = Unmanaged<NowPlayingPlugin>.fromOpaque(observer).takeUnretainedValue()
+    switch name.rawValue as String {
+    case NP_DARWIN_NEXT as String: plugin.notifyListeners("command", data: ["action": "next"])
+    case NP_DARWIN_PREVIOUS as String: plugin.notifyListeners("command", data: ["action": "previous"])
+    case NP_DARWIN_TOGGLE as String: plugin.notifyListeners("command", data: ["action": "toggle"])
+    default: break
+    }
+}
+
 @objc(NowPlayingPlugin)
 public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "NowPlayingPlugin"
@@ -20,7 +39,16 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
 
     override public func load() {
         setupRemoteCommands()
+        setupDarwinObservers()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+    }
+
+    private func setupDarwinObservers() {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        let observer = Unmanaged.passUnretained(self).toOpaque()
+        for name in [NP_DARWIN_NEXT, NP_DARWIN_PREVIOUS, NP_DARWIN_TOGGLE] {
+            CFNotificationCenterAddObserver(center, observer, npDarwinCallback, name, nil, .deliverImmediately)
+        }
     }
 
     private func setupRemoteCommands() {

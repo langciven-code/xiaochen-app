@@ -1,5 +1,6 @@
 import WidgetKit
 import SwiftUI
+import AppIntents
 
 // 桌面小组件:不用打开App就能看到"在一起第几天"、小玲的电量/在不在线,
 // 大号的还会显示双时区时钟、对方天气和两人距离。
@@ -398,9 +399,119 @@ struct XiaochenWidget: Widget {
     }
 }
 
+// ===== 一起听:只读小组件 + 切歌/播放暂停按钮 =====
+// 按钮不走网络也不走relay:widget扩展跟主App是同一台手机上的两个进程,没有App Group,
+// 但不需要App Group也能做进程间"敲一下门"——系统级的Darwin通知(CFNotificationCenter),
+// 这几个通知名字两边(这个文件 + 主App里的NowPlayingPlugin.swift)都要完全一致,改一边记得改另一边。
+let NP_DARWIN_NEXT = "com.langchen.xiaochen.np.next"
+let NP_DARWIN_PREVIOUS = "com.langchen.xiaochen.np.previous"
+let NP_DARWIN_TOGGLE = "com.langchen.xiaochen.np.toggle"
+
+func postDarwinCommand(_ name: String) {
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(name as CFString), nil, nil, true)
+}
+
+struct NpToggleIntent: AppIntent {
+    static var title: LocalizedStringResource = "播放/暂停"
+    func perform() async throws -> some IntentResult { postDarwinCommand(NP_DARWIN_TOGGLE); return .result() }
+}
+struct NpNextIntent: AppIntent {
+    static var title: LocalizedStringResource = "下一首"
+    func perform() async throws -> some IntentResult { postDarwinCommand(NP_DARWIN_NEXT); return .result() }
+}
+struct NpPreviousIntent: AppIntent {
+    static var title: LocalizedStringResource = "上一首"
+    func perform() async throws -> some IntentResult { postDarwinCommand(NP_DARWIN_PREVIOUS); return .result() }
+}
+
+struct NpInfo { var title: String; var artist: String; var playing: Bool }
+
+func fetchNowPlaying(completion: @escaping (NpInfo?) -> Void) {
+    guard var comps = URLComponents(string: "https://web-production-97c5f4a1.up.railway.app/status/\(WIDGET_ROOM_ID)") else {
+        completion(nil); return
+    }
+    comps.queryItems = [URLQueryItem(name: "secret", value: WIDGET_ROOM_SECRET)]
+    guard let url = comps.url else { completion(nil); return }
+    URLSession.shared.dataTask(with: url) { data, _, _ in
+        guard let data = data,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let np = obj["nowplaying"] as? [String: Any],
+              let mine = np[WIDGET_MY_ID] as? [String: Any],
+              let title = mine["title"] as? String, !title.isEmpty else {
+            completion(nil); return
+        }
+        completion(NpInfo(title: title, artist: mine["artist"] as? String ?? "", playing: mine["playing"] as? Bool ?? false))
+    }.resume()
+}
+
+struct NpEntry: TimelineEntry {
+    let date: Date
+    let info: NpInfo?
+}
+
+struct NpProvider: TimelineProvider {
+    func placeholder(in context: Context) -> NpEntry { NpEntry(date: Date(), info: nil) }
+    func getSnapshot(in context: Context, completion: @escaping (NpEntry) -> Void) { completion(NpEntry(date: Date(), info: nil)) }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<NpEntry>) -> Void) {
+        fetchNowPlaying { info in
+            let entry = NpEntry(date: Date(), info: info)
+            completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(5 * 60))))
+        }
+    }
+}
+
+struct NpWidgetView: View {
+    var entry: NpEntry
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                iconBadge("🎵", size: 18, colors: [ACCENT_A, ACCENT_B])
+                Text("一起听").font(.system(size: 10)).foregroundColor(MUTED_COLOR)
+            }
+            Spacer(minLength: 2)
+            if let info = entry.info {
+                Text(info.title).font(.system(size: 15, weight: .bold)).foregroundColor(INK_COLOR).lineLimit(1)
+                Text(info.artist).font(.system(size: 11)).foregroundColor(MUTED_COLOR).lineLimit(1)
+                Spacer(minLength: 8)
+                HStack(spacing: 14) {
+                    Button(intent: NpPreviousIntent()) { Image(systemName: "backward.fill").font(.system(size: 13)).foregroundColor(INK_COLOR) }
+                        .buttonStyle(.plain)
+                    Button(intent: NpToggleIntent()) {
+                        Image(systemName: info.playing ? "pause.fill" : "play.fill")
+                            .font(.system(size: 16)).foregroundColor(.white)
+                            .frame(width: 30, height: 30).background(Circle().fill(INK_COLOR))
+                    }.buttonStyle(.plain)
+                    Button(intent: NpNextIntent()) { Image(systemName: "forward.fill").font(.system(size: 13)).foregroundColor(INK_COLOR) }
+                        .buttonStyle(.plain)
+                }
+            } else {
+                Spacer(minLength: 8)
+                Text("还没人在听歌~").font(.system(size: 12)).foregroundColor(MUTED_COLOR.opacity(0.7))
+                Spacer(minLength: 8)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .containerBackground(BG_COLOR, for: .widget)
+    }
+}
+
+struct XiaochenNowPlayingWidget: Widget {
+    let kind: String = "XiaochenNowPlayingWidget"
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: NpProvider()) { entry in
+            NpWidgetView(entry: entry)
+        }
+        .configurationDisplayName("小宸 · 一起听")
+        .description("当前播放的歌,支持播放/暂停/切歌")
+        .supportedFamilies([.systemSmall])
+    }
+}
+
 @main
 struct XiaochenWidgetBundle: WidgetBundle {
     var body: some Widget {
         XiaochenWidget()
+        XiaochenNowPlayingWidget()
     }
 }

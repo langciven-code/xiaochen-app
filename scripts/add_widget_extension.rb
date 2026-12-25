@@ -37,7 +37,7 @@ else
   group.new_file('Info.plist')
   ext_target.add_file_references([swift_ref])
 
-  ['WidgetKit.framework', 'SwiftUI.framework'].each do |fw|
+  ['WidgetKit.framework', 'SwiftUI.framework', 'AppIntents.framework'].each do |fw|
     ref = project.frameworks_group.new_reference("System/Library/Frameworks/#{fw}")
     ref.source_tree = 'SDKROOT'
     ext_target.frameworks_build_phase.add_file_reference(ref)
