@@ -76,7 +76,13 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
 
         // 系统只在"这个App的音频会话真的是激活状态"时才会把Now Playing卡片放进控制中心/锁屏——
         // 之前这里从来没激活过session,只设置了category,所以nowPlayingInfo设了也没用,
-        // 播放条根本不会出现。这才是播放条没显示的真正原因。
+        // 播放条根本不会出现。这是播放条没显示的第一个原因。
+        //
+        // 第二个原因:WKWebView里的<audio>标签播放时,WebKit自己会去动态接管/重设共享的
+        // AVAudioSession(有时候会把category改回ambient之类的),我们在load()里只设置了
+        // 一次category,之后WebKit一旦插手就被覆盖掉了,静默失效。所以这里每次update都要
+        // 重新把category也断言一遍,不能只activate,确保WebKit抢完之后我们能抢回来。
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true, options: [])
 
         let info: [String: Any] = [
