@@ -2,10 +2,7 @@ package com.langchen.xiaochen;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
 import android.os.Build;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
@@ -27,31 +24,10 @@ public class NowPlayingPlugin extends Plugin {
     private static final String CHANNEL_ID = "xiaochen_nowplaying";
     private static final int NOTIF_ID = 9002;
     private MediaSessionCompat session;
-    private BroadcastReceiver widgetCmdReceiver;
 
     @Override
     public void load() {
         super.load();
-        // 只读小组件上的切歌/播放暂停按钮,靠这个本机广播"敲门"过来(只要App进程还活着就能收到)
-        widgetCmdReceiver = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context ctx, Intent intent) {
-                String action = intent.getAction();
-                if (XiaochenNowPlayingWidgetProvider.ACTION_NEXT.equals(action)) emit("next");
-                else if (XiaochenNowPlayingWidgetProvider.ACTION_PREVIOUS.equals(action)) emit("previous");
-                else if (XiaochenNowPlayingWidgetProvider.ACTION_TOGGLE.equals(action)) emit("toggle");
-            }
-        };
-        IntentFilter filter = new IntentFilter();
-        filter.addAction(XiaochenNowPlayingWidgetProvider.ACTION_NEXT);
-        filter.addAction(XiaochenNowPlayingWidgetProvider.ACTION_PREVIOUS);
-        filter.addAction(XiaochenNowPlayingWidgetProvider.ACTION_TOGGLE);
-        if (Build.VERSION.SDK_INT >= 33) {
-            getContext().registerReceiver(widgetCmdReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            getContext().registerReceiver(widgetCmdReceiver, filter);
-        }
-
         session = new MediaSessionCompat(getContext(), "XiaochenNowPlaying");
         session.setCallback(new MediaSessionCompat.Callback() {
             @Override public void onPlay() { emit("play"); }

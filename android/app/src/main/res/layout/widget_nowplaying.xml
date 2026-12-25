@@ -39,31 +39,20 @@
         android:orientation="horizontal"
         android:gravity="center_vertical|bottom">
 
-        <ImageButton
-            android:id="@+id/np_btn_prev"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:background="@null"
-            android:src="@android:drawable/ic_media_previous"
-            android:contentDescription="上一首" />
-
-        <ImageButton
-            android:id="@+id/np_btn_toggle"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:layout_marginStart="10dp"
-            android:background="@null"
+        <ImageView
+            android:id="@+id/np_status_icon"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
             android:src="@android:drawable/ic_media_play"
-            android:contentDescription="播放/暂停" />
+            android:contentDescription="" />
 
-        <ImageButton
-            android:id="@+id/np_btn_next"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:layout_marginStart="10dp"
-            android:background="@null"
-            android:src="@android:drawable/ic_media_next"
-            android:contentDescription="下一首" />
+        <TextView
+            android:id="@+id/np_status_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:textColor="#A1876A"
+            android:textSize="11sp" />
     </LinearLayout>
 
 </LinearLayout>

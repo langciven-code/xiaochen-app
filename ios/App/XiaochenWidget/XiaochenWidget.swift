@@ -1,6 +1,5 @@
 import WidgetKit
 import SwiftUI
-import AppIntents
 
 // 桌面小组件:不用打开App就能看到"在一起第几天"、小玲的电量/在不在线,
 // 大号的还会显示双时区时钟、对方天气和两人距离。
@@ -399,36 +398,9 @@ struct XiaochenWidget: Widget {
     }
 }
 
-// ===== 一起听:只读小组件 + 切歌/播放暂停按钮 =====
-// 按钮不走网络也不走relay:widget扩展跟主App是同一台手机上的两个进程,没有App Group,
-// 但不需要App Group也能做进程间"敲一下门"——系统级的Darwin通知(CFNotificationCenter),
-// 这几个通知名字两边(这个文件 + 主App里的NowPlayingPlugin.swift)都要完全一致,改一边记得改另一边。
-let NP_DARWIN_NEXT = "com.langchen.xiaochen.np.next"
-let NP_DARWIN_PREVIOUS = "com.langchen.xiaochen.np.previous"
-let NP_DARWIN_TOGGLE = "com.langchen.xiaochen.np.toggle"
-
-// AppIntent这个执行环境是个极短命的进程,CFNotificationCenterPostNotification把消息交给
-// notifyd是要走一次XPC的,发完马上return有概率消息还没真正发出去进程就被系统收掉了——
-// 所以发完故意等一下子,把这次XPC派发的时间留出来,这是这类"widget按钮敲另一个进程"场景下
-// 一个已知的坑(App Intents进程比普通后台App更短命)。
-func postDarwinCommand(_ name: String) async {
-    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(name as CFString), nil, nil, true)
-    try? await Task.sleep(nanoseconds: 300_000_000)
-}
-
-struct NpToggleIntent: AppIntent {
-    static var title: LocalizedStringResource = "播放/暂停"
-    func perform() async throws -> some IntentResult { await postDarwinCommand(NP_DARWIN_TOGGLE); return .result() }
-}
-struct NpNextIntent: AppIntent {
-    static var title: LocalizedStringResource = "下一首"
-    func perform() async throws -> some IntentResult { await postDarwinCommand(NP_DARWIN_NEXT); return .result() }
-}
-struct NpPreviousIntent: AppIntent {
-    static var title: LocalizedStringResource = "上一首"
-    func perform() async throws -> some IntentResult { await postDarwinCommand(NP_DARWIN_PREVIOUS); return .result() }
-}
-
+// ===== 一起听:只读小组件(不带按钮)=====
+// 按钮版试过了:widget扩展里的AppIntent发Darwin通知给主App敲门,实测在真机上不可靠
+// (试过加延迟也没解决),放弃交互按钮,只做显示——这个稳定可靠。
 struct NpInfo { var title: String; var artist: String; var playing: Bool }
 
 func fetchNowPlaying(completion: @escaping (NpInfo?) -> Void) {
@@ -478,16 +450,10 @@ struct NpWidgetView: View {
                 Text(info.title).font(.system(size: 15, weight: .bold)).foregroundColor(INK_COLOR).lineLimit(1)
                 Text(info.artist).font(.system(size: 11)).foregroundColor(MUTED_COLOR).lineLimit(1)
                 Spacer(minLength: 8)
-                HStack(spacing: 14) {
-                    Button(intent: NpPreviousIntent()) { Image(systemName: "backward.fill").font(.system(size: 13)).foregroundColor(INK_COLOR) }
-                        .buttonStyle(.plain)
-                    Button(intent: NpToggleIntent()) {
-                        Image(systemName: info.playing ? "pause.fill" : "play.fill")
-                            .font(.system(size: 16)).foregroundColor(.white)
-                            .frame(width: 30, height: 30).background(Circle().fill(INK_COLOR))
-                    }.buttonStyle(.plain)
-                    Button(intent: NpNextIntent()) { Image(systemName: "forward.fill").font(.system(size: 13)).foregroundColor(INK_COLOR) }
-                        .buttonStyle(.plain)
+                HStack(spacing: 6) {
+                    Image(systemName: info.playing ? "play.circle.fill" : "pause.circle.fill")
+                        .font(.system(size: 14)).foregroundColor(MUTED_COLOR)
+                    Text(info.playing ? "正在播放" : "已暂停").font(.system(size: 11)).foregroundColor(MUTED_COLOR)
                 }
             } else {
                 Spacer(minLength: 8)
