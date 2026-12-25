@@ -407,21 +407,26 @@ let NP_DARWIN_NEXT = "com.langchen.xiaochen.np.next"
 let NP_DARWIN_PREVIOUS = "com.langchen.xiaochen.np.previous"
 let NP_DARWIN_TOGGLE = "com.langchen.xiaochen.np.toggle"
 
-func postDarwinCommand(_ name: String) {
+// AppIntent这个执行环境是个极短命的进程,CFNotificationCenterPostNotification把消息交给
+// notifyd是要走一次XPC的,发完马上return有概率消息还没真正发出去进程就被系统收掉了——
+// 所以发完故意等一下子,把这次XPC派发的时间留出来,这是这类"widget按钮敲另一个进程"场景下
+// 一个已知的坑(App Intents进程比普通后台App更短命)。
+func postDarwinCommand(_ name: String) async {
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(name as CFString), nil, nil, true)
+    try? await Task.sleep(nanoseconds: 300_000_000)
 }
 
 struct NpToggleIntent: AppIntent {
     static var title: LocalizedStringResource = "播放/暂停"
-    func perform() async throws -> some IntentResult { postDarwinCommand(NP_DARWIN_TOGGLE); return .result() }
+    func perform() async throws -> some IntentResult { await postDarwinCommand(NP_DARWIN_TOGGLE); return .result() }
 }
 struct NpNextIntent: AppIntent {
     static var title: LocalizedStringResource = "下一首"
-    func perform() async throws -> some IntentResult { postDarwinCommand(NP_DARWIN_NEXT); return .result() }
+    func perform() async throws -> some IntentResult { await postDarwinCommand(NP_DARWIN_NEXT); return .result() }
 }
 struct NpPreviousIntent: AppIntent {
     static var title: LocalizedStringResource = "上一首"
-    func perform() async throws -> some IntentResult { postDarwinCommand(NP_DARWIN_PREVIOUS); return .result() }
+    func perform() async throws -> some IntentResult { await postDarwinCommand(NP_DARWIN_PREVIOUS); return .result() }
 }
 
 struct NpInfo { var title: String; var artist: String; var playing: Bool }
