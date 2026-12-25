@@ -2,19 +2,27 @@ import WidgetKit
 import SwiftUI
 
 // 桌面小组件:不用打开App就能看到"在一起第几天"、小玲的电量/在不在线,
-// 大号的还会显示双时区时钟和最合适的通话时间建议。
+// 大号的还会显示双时区时钟、对方天气和两人距离。
 // 独立进程、不读App Group(这边签名方式拿不到那个权限),数据直接从relay的
-// /status 接口拉,定期刷新,不依赖主App是不是开着。
+// /status 和 /weather 接口拉,定期刷新,不依赖主App是不是开着。
 
 let ANNIVERSARY_DATE = "2026-07-31" // 跟pwa.html里的 ANNIVERSARY_DATE 保持一致,改这边记得也改那边
 // 构建时由 Codemagic 替换(见 codemagic.yaml),不把房间密钥提交进仓库
 let WIDGET_ROOM_ID = "__ROOM_ID__"
 let WIDGET_ROOM_SECRET = "__ROOM_SECRET__"
+let WIDGET_MY_ID = "langchen"
 let WIDGET_PEER_ID = "xiaoling"
 let WIDGET_PEER_NAME = "小玲"
+
+// 方案A视觉:暖米底 + 奶油卡片 + 渐变图标徽章
 let BG_COLOR = Color(red: 0.98, green: 0.96, blue: 0.94)
+let CARD_COLOR = Color(red: 1.0, green: 0.99, blue: 0.97)
 let MUTED_COLOR = Color(red: 0.63, green: 0.54, blue: 0.37)
 let INK_COLOR = Color(red: 0.29, green: 0.22, blue: 0.13)
+let ACCENT_A = Color(red: 0.93, green: 0.55, blue: 0.38) // 暖橙,白天色调
+let ACCENT_B = Color(red: 0.95, green: 0.72, blue: 0.35) // 金黄
+let NIGHT_BG = Color(red: 0.16, green: 0.17, blue: 0.27) // 夜间时钟块的深色背景
+let NIGHT_INK = Color(red: 0.88, green: 0.88, blue: 0.95)
 
 func loveDaysCount() -> Int {
     let fmt = DateFormatter()
@@ -39,26 +47,17 @@ func peerLocalTime(lng: Double, at date: Date = Date()) -> Date {
     return date.addingTimeInterval((peerOffsetHours - myOffsetHours) * 3600)
 }
 
+func isDaytime(_ h: Int) -> Bool { h >= 7 && h < 19 }
 func sleepIcon(_ h: Int) -> String { (h >= 23 || h < 7) ? "🌙" : (h >= 7 && h < 12) ? "☀️" : (h >= 12 && h < 18) ? "🌤️" : "🌆" }
 
-// 从现在起24小时内,找双方本地时间都在8:00-23:00(醒着/方便)的第一段,跟pwa.html那套算法一致
-struct CallSuggestion { var now: Bool; var myHourLabel: String; var peerHourLabel: String }
-func bestCallWindow(peerLng: Double) -> CallSuggestion? {
-    let AWAKE: Range<Int> = 8..<23
-    let now = Date()
-    func myHour(_ d: Date) -> Int { Calendar.current.component(.hour, from: d) }
-    func peerHour(_ d: Date) -> Int { Calendar.current.component(.hour, from: peerLocalTime(lng: peerLng, at: d)) }
-    if AWAKE.contains(myHour(now)) && AWAKE.contains(peerHour(now)) {
-        return CallSuggestion(now: true, myHourLabel: "", peerHourLabel: "")
-    }
-    for i in 1...24 {
-        let t = now.addingTimeInterval(Double(i) * 3600)
-        if AWAKE.contains(myHour(t)) && AWAKE.contains(peerHour(t)) {
-            let fmt = DateFormatter(); fmt.dateFormat = "M月d日 HH:00"
-            return CallSuggestion(now: false, myHourLabel: fmt.string(from: t), peerHourLabel: String(format: "%02d:00", peerHour(t)))
-        }
-    }
-    return nil
+// 两人经纬度算直线距离(haversine,公里)
+func distanceKm(lat1: Double, lng1: Double, lat2: Double, lng2: Double) -> Double {
+    let R = 6371.0
+    let dLat = (lat2 - lat1) * .pi / 180
+    let dLng = (lng2 - lng1) * .pi / 180
+    let a = sin(dLat/2) * sin(dLat/2) + cos(lat1 * .pi / 180) * cos(lat2 * .pi / 180) * sin(dLng/2) * sin(dLng/2)
+    let c = 2 * atan2(sqrt(a), sqrt(1-a))
+    return R * c
 }
 
 struct PeerStatus {
@@ -66,8 +65,13 @@ struct PeerStatus {
     var batteryLevel: Int?
     var charging: Bool
     var screenOn: Bool?   // 小玲是安卓,能拿到真实亮屏状态;对方如果是iOS这里永远是nil(系统不给第三方App这个权限)
+    var lat: Double?
     var lng: Double?
+    var myLat: Double?
+    var myLng: Double?
 }
+
+struct WeatherInfo { var weather: String; var temp: String }
 
 func fetchPeerStatus(completion: @escaping (PeerStatus?) -> Void) {
     guard var comps = URLComponents(string: "https://web-production-97c5f4a1.up.railway.app/status/\(WIDGET_ROOM_ID)") else {
@@ -81,7 +85,8 @@ func fetchPeerStatus(completion: @escaping (PeerStatus?) -> Void) {
             completion(nil); return
         }
         let online = (obj["online"] as? [String: Any])?[WIDGET_PEER_ID] != nil
-        var level: Int?; var charging = false; var screenOn: Bool?; var lng: Double?
+        var level: Int?; var charging = false; var screenOn: Bool?
+        var lat: Double?; var lng: Double?; var myLat: Double?; var myLng: Double?
         if let batt = obj["battery"] as? [String: Any], let peerBatt = batt[WIDGET_PEER_ID] as? [String: Any] {
             level = peerBatt["level"] as? Int
             charging = (peerBatt["charging"] as? Bool) ?? false
@@ -89,10 +94,36 @@ func fetchPeerStatus(completion: @escaping (PeerStatus?) -> Void) {
         if let scr = obj["screen"] as? [String: Any], let peerScr = scr[WIDGET_PEER_ID] as? [String: Any] {
             screenOn = peerScr["is_on"] as? Bool
         }
-        if let loc = obj["location"] as? [String: Any], let peerLoc = loc[WIDGET_PEER_ID] as? [String: Any] {
-            lng = peerLoc["lng"] as? Double
+        if let loc = obj["location"] as? [String: Any] {
+            if let peerLoc = loc[WIDGET_PEER_ID] as? [String: Any] {
+                lat = peerLoc["lat"] as? Double; lng = peerLoc["lng"] as? Double
+            }
+            if let myLoc = loc[WIDGET_MY_ID] as? [String: Any] {
+                myLat = myLoc["lat"] as? Double; myLng = myLoc["lng"] as? Double
+            }
         }
-        completion(PeerStatus(online: online, batteryLevel: level, charging: charging, screenOn: screenOn, lng: lng))
+        completion(PeerStatus(online: online, batteryLevel: level, charging: charging, screenOn: screenOn, lat: lat, lng: lng, myLat: myLat, myLng: myLng))
+    }
+    task.resume()
+}
+
+func fetchPeerWeather(lat: Double, lng: Double, completion: @escaping (WeatherInfo?) -> Void) {
+    guard var comps = URLComponents(string: "https://web-production-97c5f4a1.up.railway.app/weather") else {
+        completion(nil); return
+    }
+    comps.queryItems = [
+        URLQueryItem(name: "secret", value: WIDGET_ROOM_SECRET),
+        URLQueryItem(name: "lat", value: String(lat)),
+        URLQueryItem(name: "lng", value: String(lng)),
+    ]
+    guard let url = comps.url else { completion(nil); return }
+    let task = URLSession.shared.dataTask(with: url) { data, _, _ in
+        guard let data = data,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let w = obj["weather"] as? String, let t = obj["temperature"] as? String else {
+            completion(nil); return
+        }
+        completion(WeatherInfo(weather: w, temp: t))
     }
     task.resume()
 }
@@ -104,144 +135,216 @@ struct XiaochenEntry: TimelineEntry {
     let peerBattery: Int?
     let peerCharging: Bool
     let peerScreenOn: Bool?
+    let peerLat: Double?
     let peerLng: Double?
+    let distanceKm: Double?
+    let weather: WeatherInfo?
 }
 
 struct XiaochenProvider: TimelineProvider {
     func placeholder(in context: Context) -> XiaochenEntry {
-        XiaochenEntry(date: Date(), days: loveDaysCount(), peerOnline: false, peerBattery: nil, peerCharging: false, peerScreenOn: nil, peerLng: nil)
+        XiaochenEntry(date: Date(), days: loveDaysCount(), peerOnline: false, peerBattery: nil, peerCharging: false, peerScreenOn: nil, peerLat: nil, peerLng: nil, distanceKm: nil, weather: nil)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (XiaochenEntry) -> Void) {
-        completion(XiaochenEntry(date: Date(), days: loveDaysCount(), peerOnline: false, peerBattery: nil, peerCharging: false, peerScreenOn: nil, peerLng: nil))
+        completion(XiaochenEntry(date: Date(), days: loveDaysCount(), peerOnline: false, peerBattery: nil, peerCharging: false, peerScreenOn: nil, peerLat: nil, peerLng: nil, distanceKm: nil, weather: nil))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<XiaochenEntry>) -> Void) {
         let days = loveDaysCount()
         fetchPeerStatus { status in
-            let entry = XiaochenEntry(
-                date: Date(), days: days,
-                peerOnline: status?.online ?? false,
-                peerBattery: status?.batteryLevel,
-                peerCharging: status?.charging ?? false,
-                peerScreenOn: status?.screenOn,
-                peerLng: status?.lng
-            )
-            // 5分钟刷新一次;iOS自己有预算限制,实际频率可能没这么高,这是能请求到的上限
-            let nextRefresh = Date().addingTimeInterval(5 * 60)
-            completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+            var dist: Double? = nil
+            if let pLat = status?.lat, let pLng = status?.lng, let mLat = status?.myLat, let mLng = status?.myLng {
+                dist = distanceKm(lat1: mLat, lng1: mLng, lat2: pLat, lng2: pLng)
+            }
+            func finish(_ weather: WeatherInfo?) {
+                let entry = XiaochenEntry(
+                    date: Date(), days: days,
+                    peerOnline: status?.online ?? false,
+                    peerBattery: status?.batteryLevel,
+                    peerCharging: status?.charging ?? false,
+                    peerScreenOn: status?.screenOn,
+                    peerLat: status?.lat, peerLng: status?.lng,
+                    distanceKm: dist, weather: weather
+                )
+                // 5分钟刷新一次;iOS自己有预算限制,实际频率可能没这么高,这是能请求到的上限
+                let nextRefresh = Date().addingTimeInterval(5 * 60)
+                completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+            }
+            if context.family == .systemLarge, let pLat = status?.lat, let pLng = status?.lng {
+                fetchPeerWeather(lat: pLat, lng: pLng) { w in finish(w) }
+            } else {
+                finish(nil)
+            }
         }
     }
 }
 
-// 小号:只放得下在一起天数 + 对方在线/电量/亮屏
+// 渐变图标徽章:方案A的标志性视觉元素,每个统计项前面一个小圆徽章
+func iconBadge(_ emoji: String, size: CGFloat, colors: [Color]) -> some View {
+    ZStack {
+        Circle().fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+        Text(emoji).font(.system(size: size * 0.52))
+    }
+    .frame(width: size, height: size)
+}
+
+// 右上角一个大的半透明装饰圆,方案A的背景识别元素
+struct DecorCircle: View {
+    var body: some View {
+        Circle()
+            .fill(ACCENT_B.opacity(0.14))
+            .frame(width: 120, height: 120)
+            .offset(x: 46, y: -46)
+    }
+}
+
+// 小号:数字为主,在一起天数占主体,下方一行在线/电量/亮屏
 struct SmallWidgetView: View {
     var entry: XiaochenEntry
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("在一起").font(.system(size: 12)).foregroundColor(MUTED_COLOR)
-            Text("\(entry.days)").font(.system(size: 34, weight: .bold)).foregroundColor(INK_COLOR)
-            Text("天").font(.system(size: 12)).foregroundColor(MUTED_COLOR)
-            Spacer()
-            HStack(spacing: 5) {
-                Circle().fill(entry.peerOnline ? Color.green : Color.gray.opacity(0.5)).frame(width: 7, height: 7)
-                Text(WIDGET_PEER_NAME).font(.system(size: 11)).foregroundColor(INK_COLOR)
-                if let lvl = entry.peerBattery {
-                    Text("\(lvl)%\(entry.peerCharging ? "⚡" : "")").font(.system(size: 11)).foregroundColor(MUTED_COLOR)
+        ZStack(alignment: .topTrailing) {
+            DecorCircle()
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    iconBadge("💕", size: 20, colors: [ACCENT_A, ACCENT_B])
+                    Text("在一起").font(.system(size: 12)).foregroundColor(MUTED_COLOR)
+                }
+                Text("\(entry.days)").font(.system(size: 40, weight: .heavy)).foregroundColor(INK_COLOR)
+                Text("天").font(.system(size: 12)).foregroundColor(MUTED_COLOR)
+                Spacer()
+                HStack(spacing: 5) {
+                    Circle().fill(entry.peerOnline ? Color.green : Color.gray.opacity(0.5)).frame(width: 7, height: 7)
+                    Text(WIDGET_PEER_NAME).font(.system(size: 11, weight: .medium)).foregroundColor(INK_COLOR)
+                    if let lvl = entry.peerBattery {
+                        Text("\(lvl)%\(entry.peerCharging ? "⚡" : "")").font(.system(size: 11)).foregroundColor(MUTED_COLOR)
+                    }
+                }
+                if let screenOn = entry.peerScreenOn {
+                    Text(screenOn ? "📱 使用中" : "🔒 锁屏中").font(.system(size: 10)).foregroundColor(MUTED_COLOR)
                 }
             }
-            if let screenOn = entry.peerScreenOn {
-                Text(screenOn ? "📱 正在用手机" : "🔒 锁屏中").font(.system(size: 10)).foregroundColor(MUTED_COLOR)
-            }
+            .padding(14)
         }
-        .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
-// 中号:天数 + 双时区时钟,左右分栏
+// 中号:左边A的统计面板(天数+在线+电量),右边B式双时区时钟——
+// 每个人的时钟块背景颜色各自独立地按自己当下是白天还是黑夜决定,不是固定左浅右深
 struct MediumWidgetView: View {
     var entry: XiaochenEntry
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("在一起").font(.system(size: 11)).foregroundColor(MUTED_COLOR)
-                Text("\(entry.days)天").font(.system(size: 26, weight: .bold)).foregroundColor(INK_COLOR)
-                HStack(spacing: 5) {
-                    Circle().fill(entry.peerOnline ? Color.green : Color.gray.opacity(0.5)).frame(width: 6, height: 6)
-                    if let lvl = entry.peerBattery {
-                        Text("\(lvl)%\(entry.peerCharging ? "⚡" : "")").font(.system(size: 10)).foregroundColor(MUTED_COLOR)
+        ZStack(alignment: .topTrailing) {
+            DecorCircle()
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    iconBadge("💕", size: 22, colors: [ACCENT_A, ACCENT_B])
+                    Text("在一起").font(.system(size: 11)).foregroundColor(MUTED_COLOR)
+                    Text("\(entry.days)天").font(.system(size: 28, weight: .heavy)).foregroundColor(INK_COLOR)
+                    HStack(spacing: 5) {
+                        Circle().fill(entry.peerOnline ? Color.green : Color.gray.opacity(0.5)).frame(width: 6, height: 6)
+                        Text(WIDGET_PEER_NAME).font(.system(size: 10)).foregroundColor(MUTED_COLOR)
+                        if let lvl = entry.peerBattery {
+                            Text("\(lvl)%\(entry.peerCharging ? "⚡" : "")").font(.system(size: 10)).foregroundColor(MUTED_COLOR)
+                        }
                     }
                 }
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 6) {
-                clockRow(label: "你", date: entry.date, icon: nil)
-                if let lng = entry.peerLng {
-                    let pt = peerLocalTime(lng: lng, at: entry.date)
-                    clockRow(label: WIDGET_PEER_NAME, date: pt, icon: sleepIcon(Calendar.current.component(.hour, from: pt)))
+                Spacer(minLength: 8)
+                VStack(spacing: 6) {
+                    clockTile(label: "你", date: entry.date)
+                    if let lng = entry.peerLng {
+                        clockTile(label: WIDGET_PEER_NAME, date: peerLocalTime(lng: lng, at: entry.date))
+                    }
                 }
+                .frame(width: 118)
             }
+            .padding(14)
         }
-        .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
-    func clockRow(label: String, date: Date, icon: String?) -> some View {
-        HStack(spacing: 4) {
-            if let icon = icon { Text(icon).font(.system(size: 11)) }
-            Text(label).font(.system(size: 11)).foregroundColor(MUTED_COLOR)
-            Text(timeStr(date)).font(.system(size: 15, weight: .semibold)).foregroundColor(INK_COLOR)
+    func clockTile(label: String, date: Date) -> some View {
+        let h = Calendar.current.component(.hour, from: date)
+        let day = isDaytime(h)
+        return HStack(spacing: 5) {
+            Text(sleepIcon(h)).font(.system(size: 12))
+            Text(label).font(.system(size: 10)).foregroundColor(day ? MUTED_COLOR : NIGHT_INK.opacity(0.7))
+            Spacer()
+            Text(timeStr(date)).font(.system(size: 14, weight: .bold)).foregroundColor(day ? INK_COLOR : NIGHT_INK)
         }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 10).fill(day ? CARD_COLOR : NIGHT_BG))
     }
     func timeStr(_ d: Date) -> String {
         let f = DateFormatter(); f.dateFormat = "HH:mm"; return f.string(from: d)
     }
 }
 
-// 大号:天数 + 双时区时钟(带作息提示)+ 电量/亮屏 + 最佳通话时间建议
+// 大号:天数+在线状态,双时区时钟(昼夜配色),电量+锁屏/亮屏合并一行,天气,两人距离
 struct LargeWidgetView: View {
     var entry: XiaochenEntry
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("在一起").font(.system(size: 12)).foregroundColor(MUTED_COLOR)
-                Text("\(entry.days)").font(.system(size: 30, weight: .bold)).foregroundColor(INK_COLOR)
-                Text("天").font(.system(size: 12)).foregroundColor(MUTED_COLOR)
-                Spacer()
-                Circle().fill(entry.peerOnline ? Color.green : Color.gray.opacity(0.5)).frame(width: 7, height: 7)
-                if let lvl = entry.peerBattery {
-                    Text("\(lvl)%\(entry.peerCharging ? "⚡" : "")").font(.system(size: 11)).foregroundColor(MUTED_COLOR)
+        ZStack(alignment: .topTrailing) {
+            DecorCircle()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    iconBadge("💕", size: 24, colors: [ACCENT_A, ACCENT_B])
+                    Text("在一起").font(.system(size: 12)).foregroundColor(MUTED_COLOR)
+                    Text("\(entry.days)").font(.system(size: 32, weight: .heavy)).foregroundColor(INK_COLOR)
+                    Text("天").font(.system(size: 12)).foregroundColor(MUTED_COLOR)
+                    Spacer()
+                    Circle().fill(entry.peerOnline ? Color.green : Color.gray.opacity(0.5)).frame(width: 8, height: 8)
+                    Text(entry.peerOnline ? "在线" : "离线").font(.system(size: 11)).foregroundColor(MUTED_COLOR)
                 }
-            }
-            Divider()
-            HStack {
-                clockBlock(label: "你", date: entry.date, icon: sleepIcon(Calendar.current.component(.hour, from: entry.date)))
-                Spacer()
-                if let lng = entry.peerLng {
-                    let pt = peerLocalTime(lng: lng, at: entry.date)
-                    clockBlock(label: WIDGET_PEER_NAME, date: pt, icon: sleepIcon(Calendar.current.component(.hour, from: pt)))
-                }
-            }
-            if let screenOn = entry.peerScreenOn {
-                Text(screenOn ? "📱 \(WIDGET_PEER_NAME)正在用手机" : "🔒 \(WIDGET_PEER_NAME)锁屏中").font(.system(size: 11)).foregroundColor(MUTED_COLOR)
-            }
-            Spacer(minLength: 2)
-            if let lng = entry.peerLng, let call = bestCallWindow(peerLng: lng) {
                 Divider()
-                if call.now {
-                    Text("📞 现在双方应该都方便,适合视频通话~").font(.system(size: 11)).foregroundColor(INK_COLOR)
-                } else {
-                    Text("📞 最近合适通话:\(call.myHourLabel)(你)· \(WIDGET_PEER_NAME) \(call.peerHourLabel)").font(.system(size: 11)).foregroundColor(INK_COLOR)
+                HStack(spacing: 12) {
+                    clockBlock(label: "你", date: entry.date)
+                    if let lng = entry.peerLng {
+                        clockBlock(label: WIDGET_PEER_NAME, date: peerLocalTime(lng: lng, at: entry.date))
+                    }
+                    Spacer()
+                }
+                HStack(spacing: 14) {
+                    if let lvl = entry.peerBattery {
+                        statChip(icon: lvl > 20 ? "🔋" : "🪫", text: "\(lvl)%\(entry.peerCharging ? "⚡" : "")")
+                    }
+                    if let screenOn = entry.peerScreenOn {
+                        statChip(icon: screenOn ? "📱" : "🔒", text: screenOn ? "使用中" : "锁屏中")
+                    }
+                }
+                Divider()
+                HStack(spacing: 18) {
+                    if let w = entry.weather {
+                        statChip(icon: "🌤️", text: "\(WIDGET_PEER_NAME) \(w.weather) \(w.temp)℃")
+                    } else {
+                        statChip(icon: "🌤️", text: "天气获取中…")
+                    }
+                    if let d = entry.distanceKm {
+                        statChip(icon: "📍", text: d < 1 ? "相距 \(Int(d*1000))米" : "相距 \(Int(d))公里")
+                    }
                 }
             }
+            .padding(16)
         }
-        .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
-    func clockBlock(label: String, date: Date, icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(icon) \(label)").font(.system(size: 11)).foregroundColor(MUTED_COLOR)
-            Text(timeStr(date)).font(.system(size: 22, weight: .bold)).foregroundColor(INK_COLOR)
+    func clockBlock(label: String, date: Date) -> some View {
+        let h = Calendar.current.component(.hour, from: date)
+        let day = isDaytime(h)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text(sleepIcon(h)).font(.system(size: 12))
+                Text(label).font(.system(size: 11)).foregroundColor(day ? MUTED_COLOR : NIGHT_INK.opacity(0.7))
+            }
+            Text(timeStr(date)).font(.system(size: 22, weight: .heavy)).foregroundColor(day ? INK_COLOR : NIGHT_INK)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12).fill(day ? CARD_COLOR : NIGHT_BG))
+    }
+    func statChip(icon: String, text: String) -> some View {
+        HStack(spacing: 4) {
+            Text(icon).font(.system(size: 12))
+            Text(text).font(.system(size: 11, weight: .medium)).foregroundColor(INK_COLOR)
         }
     }
     func timeStr(_ d: Date) -> String {
@@ -273,7 +376,7 @@ struct XiaochenWidget: Widget {
             XiaochenWidgetView(entry: entry)
         }
         .configurationDisplayName("小宸")
-        .description("在一起第几天 · 双时区时钟 · TA 在不在线/电量/通话建议")
+        .description("在一起第几天 · 双时区时钟 · TA 在不在线/电量/天气/距离")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
