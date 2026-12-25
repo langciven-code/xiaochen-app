@@ -24,7 +24,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
 
     override public func load() {
         setupRemoteCommands()
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
     }
 
     private func setupRemoteCommands() {
@@ -74,6 +74,11 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
         let positionSec = call.getDouble("positionSec") ?? 0
         let playing = call.getBool("playing") ?? false
 
+        // 系统只在"这个App的音频会话真的是激活状态"时才会把Now Playing卡片放进控制中心/锁屏——
+        // 之前这里从来没激活过session,只设置了category,所以nowPlayingInfo设了也没用,
+        // 播放条根本不会出现。这才是播放条没显示的真正原因。
+        try? AVAudioSession.sharedInstance().setActive(true, options: [])
+
         let info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyArtist: artist,
@@ -87,6 +92,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func clear(_ call: CAPPluginCall) {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         call.resolve()
     }
 }
