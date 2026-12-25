@@ -34,6 +34,14 @@ workflows:
               f.write('\n')
           print('packageClassList:', lst)
           "
+      - name: Add ShareExt target (scripted, no Xcode GUI needed)
+        script: |
+          gem install xcodeproj --no-document
+          ruby scripts/add_share_extension.rb
+      - name: Inject room secret into ShareExt (kept out of git; set as a secure var in Codemagic)
+        script: |
+          sed -i '' "s/__ROOM_ID__/${ROOM_ID:?set ROOM_ID in Codemagic env vars}/" ios/App/ShareExt/ShareViewController.swift
+          sed -i '' "s/__ROOM_SECRET__/${ROOM_SECRET:?set ROOM_SECRET in Codemagic env vars}/" ios/App/ShareExt/ShareViewController.swift
       - name: List schemes (diagnostic)
         script: |
           cd ios/App
