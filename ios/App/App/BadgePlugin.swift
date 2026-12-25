@@ -14,30 +14,21 @@ public class BadgePlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     private func applyBadge(_ count: Int) {
+        // applicationIconBadgeNumber是直接在本进程内同步生效的老API;setBadgeCount是新API但
+        // 要走一趟到usernotificationd的XPC,在App刚切后台/马上被系统挂起这个窗口期里有可能还没
+        // 真正落地——跟widget那个Darwin通知"进程太短命来不及发出去"是同一类坑,所以老API放第一位、
+        // 优先同步生效,新API顺手也调一下但不指望它(两个都调,不管哪个先生效,角标都能对上)。
         DispatchQueue.main.async {
-            // iOS 17把 applicationIconBadgeNumber 标记废弃了,新API是 setBadgeCount——
-            // 两个都调一遍,不管系统版本、不管哪个真正生效,角标都能对上
+            UIApplication.shared.applicationIconBadgeNumber = count
             if #available(iOS 16.0, *) {
                 UNUserNotificationCenter.current().setBadgeCount(count)
-            } else {
-                UIApplication.shared.applicationIconBadgeNumber = count
             }
         }
     }
 
     @objc func set(_ call: CAPPluginCall) {
         let count = call.getInt("count") ?? 0
-        // 先查一下当前到底有没有拿到badge授权;只有"从没问过"才再发一次请求弹授权框,
-        // 否则(已经准予/已经拒绝/用户去系统设置里关了)都直接按现状去设,不瞎等一个不会来的回调
-        UNUserNotificationCenter.current().getNotificationSettings { settings in
-            if settings.authorizationStatus == .notDetermined {
-                UNUserNotificationCenter.current().requestAuthorization(options: [.badge]) { _, _ in
-                    self.applyBadge(count)
-                }
-            } else {
-                self.applyBadge(count)
-            }
-        }
+        applyBadge(count)
         call.resolve()
     }
 
