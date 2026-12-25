@@ -10,12 +10,22 @@ def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 android {
     namespace = "com.langchen.xiaochen"
     compileSdk = rootProject.ext.compileSdkVersion
+    buildFeatures {
+        buildConfig true
+    }
     defaultConfig {
         applicationId "com.langchen.xiaochen"
         minSdkVersion rootProject.ext.minSdkVersion
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // 房间密钥不提交进git,放在android/local.properties里(已在.gitignore),
+        // 格式: ROOM_ID=xxx  ROOM_SECRET=xxx —— 小组件/分享扩展用BuildConfig读
+        def localProps = new Properties()
+        def localFile = rootProject.file('local.properties')
+        if (localFile.exists()) { localFile.withInputStream { localProps.load(it) } }
+        buildConfigField "String", "ROOM_ID", "\"${localProps.getProperty('ROOM_ID', '')}\""
+        buildConfigField "String", "ROOM_SECRET", "\"${localProps.getProperty('ROOM_SECRET', '')}\""
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -35,6 +45,8 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.media:media:1.7.0"
+    implementation "com.squareup.okhttp3:okhttp:4.12.0"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

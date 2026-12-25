@@ -189,14 +189,27 @@ func iconBadge(_ emoji: String, size: CGFloat, colors: [Color]) -> some View {
     .frame(width: size, height: size)
 }
 
-// 右上角一个大的半透明装饰圆,方案A的背景识别元素
+// 右上角一个半透明装饰圆,方案A的背景识别元素——缩小、挪到更靠角落,
+// 避免把内容往左挤变成视觉上"整体偏右"
 struct DecorCircle: View {
     var body: some View {
         Circle()
             .fill(ACCENT_B.opacity(0.14))
-            .frame(width: 120, height: 120)
-            .offset(x: 46, y: -46)
+            .frame(width: 90, height: 90)
+            .offset(x: 34, y: -34)
     }
+}
+
+// 最近纪念日倒计时(100天倍数 / 周年),跟pwa.html首页的nearestAnniv()同一套算法;
+// App里自定义的纪念日存在本机,widget这边读不到,所以只算这两类
+func nearestAnniversary(days: Int) -> (name: String, daysLeft: Int)? {
+    if days < 1 { return nil }
+    var candidates: [(String, Int)] = []
+    let next100 = ((days + 1) / 100 + 1) * 100
+    if next100 > days { candidates.append(("\(next100)天纪念日", next100 - days)) }
+    let next365 = ((days + 1) / 365 + 1) * 365
+    if next365 > days { candidates.append(("\(next365/365)周年纪念日", next365 - days)) }
+    return candidates.min(by: { $0.1 < $1.1 }).map { (name: $0.0, daysLeft: $0.1) }
 }
 
 // 小号:数字为主,在一起天数占主体,下方一行在线/电量/亮屏
@@ -257,7 +270,7 @@ struct MediumWidgetView: View {
                         clockTile(label: WIDGET_PEER_NAME, date: peerLocalTime(lng: lng, at: entry.date))
                     }
                 }
-                .frame(width: 118)
+                .frame(width: 136)
             }
             .padding(14)
         }
@@ -267,10 +280,10 @@ struct MediumWidgetView: View {
         let h = Calendar.current.component(.hour, from: date)
         let day = isDaytime(h)
         return HStack(spacing: 5) {
-            Text(sleepIcon(h)).font(.system(size: 12))
-            Text(label).font(.system(size: 10)).foregroundColor(day ? MUTED_COLOR : NIGHT_INK.opacity(0.7))
-            Spacer()
-            Text(timeStr(date)).font(.system(size: 14, weight: .bold)).foregroundColor(day ? INK_COLOR : NIGHT_INK)
+            Text(sleepIcon(h)).font(.system(size: 11))
+            Text(label).font(.system(size: 10)).foregroundColor(day ? MUTED_COLOR : NIGHT_INK.opacity(0.7)).lineLimit(1)
+            Spacer(minLength: 2)
+            Text(timeStr(date)).font(.system(size: 13, weight: .bold)).foregroundColor(day ? INK_COLOR : NIGHT_INK).lineLimit(1).fixedSize()
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 10).fill(day ? CARD_COLOR : NIGHT_BG))
@@ -322,6 +335,10 @@ struct LargeWidgetView: View {
                     if let d = entry.distanceKm {
                         statChip(icon: "📍", text: d < 1 ? "相距 \(Int(d*1000))米" : "相距 \(Int(d))公里")
                     }
+                }
+                if let anniv = nearestAnniversary(days: entry.days) {
+                    Divider()
+                    statChip(icon: "📅", text: "距\(anniv.name)还有\(anniv.daysLeft)天")
                 }
             }
             .padding(16)

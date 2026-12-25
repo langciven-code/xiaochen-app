@@ -10,6 +10,9 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(ScreenTimePlugin.class);
         registerPlugin(StepCounterPlugin.class);
+        registerPlugin(HapticsPlugin.class);
+        registerPlugin(BadgePlugin.class);
+        registerPlugin(NowPlayingPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }
