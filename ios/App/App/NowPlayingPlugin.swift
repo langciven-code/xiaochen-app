@@ -49,7 +49,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
         // 表现就是"有时候有有时候没有"——时灵时不灵。换成一段振幅极小的正弦波
         // (真的有信号,只是响度低到人耳听不见),iOS就不会再把它当成作弊的静音了。
         if let data = buf.floatChannelData {
-            let freq: Float = 1000, amp: Float = 0.0008
+            let freq: Float = 1000, amp: Float = 0.00003
             for i in 0..<Int(frameCount) {
                 data[0][i] = amp * sinf(2 * .pi * freq * Float(i) / Float(format.sampleRate))
             }
@@ -166,12 +166,17 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
             MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
         ]
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        // iOS 13+ 光设nowPlayingInfo字典不够,还得显式告诉系统"现在是播放态还是暂停态",
+        // 不设这个的话系统很多情况下压根不渲染控制中心/锁屏那张卡片——之前一直漏了这一步,
+        // 这才是"原生调用明明成功、音频也真在响、但卡片死活不出来"的真正原因。
+        MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
         call.resolve()
     }
 
     @objc func clear(_ call: CAPPluginCall) {
         stopSilentKeepAlive()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         call.resolve()
     }
