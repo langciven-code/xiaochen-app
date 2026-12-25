@@ -32,6 +32,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     private var currentTempURL: URL?
     private var title = "", artist = ""
     private var wantPlaying = false // JS最后一次说的"该不该播",锁屏/解锁这类系统级中断结束后按这个自己续上
+    private var lastInterruptInfo = "" // 诊断用:记一下最近一次中断的详情,不用再瞎猜
 
     override public func load() {
         setupRemoteCommands()
@@ -39,8 +40,10 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     // 锁屏/解锁瞬间、Face ID提示音、来电这类"系统中断"会让AVPlayer被动暂停一下,
-    // 中断一结束系统不会帮我们自动续上,得自己监听、该播的话自己重新play(),
-    // 不然就是用户反馈的"解锁手机音乐自动停了一下"。
+    // 中断一结束系统不会帮我们自动续上,得自己监听、该播的话自己重新play()。
+    // 上一版重试间隔太短(0.4s连发4次),失败的时候每次重试都会出一下"咔"的一声——
+    // 这次改成只试一次、等得更久一点,并且把中断的原始信息记下来,下次还不行就
+    // 能直接看数据而不是再靠猜。
     private func setupInterruptionRecovery() {
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
@@ -50,26 +53,24 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
                   let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: typeValue)
             else { return }
+            let optionsRaw = (info[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
+            self.lastInterruptInfo = "type=\(type == .began ? "began" : "ended") shouldResume=\(shouldResume) wantPlaying=\(self.wantPlaying)"
             if type == .ended && self.wantPlaying {
-                // 锁屏/解锁这类中断结束的瞬间,音频路由往往还没真正切换稳(立刻重新play
-                // 容易出现"听不见/有底噪"这种过渡期杂音),稍微等一下再续播,
-                // 而且只试一次不保险,失败了自己多重试几次,不用靠用户再点一下。
-                self.resumeAfterInterruption(retriesLeft: 4)
+                self.resumeAfterInterruption()
             }
         }
     }
 
-    private func resumeAfterInterruption(retriesLeft: Int) {
+    private func resumeAfterInterruption() {
         guard wantPlaying else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self = self, self.wantPlaying, let p = self.player else { return }
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
             try? AVAudioSession.sharedInstance().setActive(true, options: [])
             p.play()
             self.updateNowPlayingState()
-            if p.rate == 0 && retriesLeft > 0 {
-                self.resumeAfterInterruption(retriesLeft: retriesLeft - 1)
-            }
+            self.lastInterruptInfo += " resumedRate=\(p.rate)"
         }
     }
 
@@ -211,7 +212,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     // 没法接Mac看日志,靠这个从JS随时问一句原生这边AVPlayer的真实状态,方便隔着锁屏核对
     @objc func getStatus(_ call: CAPPluginCall) {
         guard let p = player else {
-            call.resolve(["hasPlayer": false])
+            call.resolve(["hasPlayer": false, "lastInterrupt": lastInterruptInfo])
             return
         }
         let cur = p.currentTime().seconds
@@ -222,6 +223,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
             "duration": dur.isFinite ? dur : 0,
             "playing": p.rate != 0,
             "sessionCategory": AVAudioSession.sharedInstance().category.rawValue,
+            "lastInterrupt": lastInterruptInfo,
         ])
     }
 
