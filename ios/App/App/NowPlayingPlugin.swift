@@ -18,6 +18,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clear", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
     ]
 
     private var didSetupCommands = false
@@ -183,6 +184,20 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
         // 这才是"原生调用明明成功、音频也真在响、但卡片死活不出来"的真正原因。
         MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
         call.resolve()
+    }
+
+    // 没有Mac/Xcode看不了设备日志,只能靠这个从JS那边随时问一句"你现在到底是什么状态",
+    // 用toast直接显示在手机屏幕上,比反复猜原因再编译试快得多。
+    @objc func status(_ call: CAPPluginCall) {
+        let session = AVAudioSession.sharedInstance()
+        call.resolve([
+            "wantPlaying": wantPlaying,
+            "engineRunning": engine.isRunning,
+            "playerPlaying": player.isPlaying,
+            "sessionCategory": session.category.rawValue,
+            "sessionActive": session.isOtherAudioPlaying, // 侧面参考,不是直接的"本会话是否激活"
+            "nowPlayingInfoIsNil": MPNowPlayingInfoCenter.default().nowPlayingInfo == nil,
+        ])
     }
 
     @objc func clear(_ call: CAPPluginCall) {
