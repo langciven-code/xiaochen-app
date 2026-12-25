@@ -36,14 +36,17 @@ workflows:
               f.write('\n')
           print('packageClassList:', lst)
           "
-      - name: Add ShareExt target (scripted, no Xcode GUI needed)
+      - name: Add ShareExt + XiaochenWidget targets (scripted, no Xcode GUI needed)
         script: |
           gem install xcodeproj --no-document
           ruby scripts/add_share_extension.rb
-      - name: Inject room secret into ShareExt (kept out of git; set as a secure var in Codemagic)
+          ruby scripts/add_widget_extension.rb
+      - name: Inject room secret into extensions (kept out of git; set as a secure var in Codemagic)
         script: |
-          sed -i '' "s/__ROOM_ID__/${ROOM_ID:?set ROOM_ID in Codemagic env vars}/" ios/App/ShareExt/ShareViewController.swift
-          sed -i '' "s/__ROOM_SECRET__/${ROOM_SECRET:?set ROOM_SECRET in Codemagic env vars}/" ios/App/ShareExt/ShareViewController.swift
+          for f in ios/App/ShareExt/ShareViewController.swift ios/App/XiaochenWidget/XiaochenWidget.swift; do
+            sed -i '' "s/__ROOM_ID__/${ROOM_ID:?set ROOM_ID in Codemagic env vars}/" "$f"
+            sed -i '' "s/__ROOM_SECRET__/${ROOM_SECRET:?set ROOM_SECRET in Codemagic env vars}/" "$f"
+          done
       - name: List schemes (diagnostic)
         script: |
           cd ios/App
