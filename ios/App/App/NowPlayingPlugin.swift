@@ -24,37 +24,49 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private var silentBuffer: AVAudioPCMBuffer?
+    private var wantPlaying = false // JS最后一次说的"是否在播",中断恢复后要照着这个state自己续上
 
     override public func load() {
         setupRemoteCommands()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
         setupSilentKeepAlive()
+        setupInterruptionRecovery()
     }
 
     // 关键:WKWebView里的<audio>标签实际播放音频是在WebKit自己的WebContent子进程里,
     // 跟主App进程的AVAudioSession是两码事——我们在主App这边怎么设置session,
     // 都影响不到真正出声音的那个进程,系统该把锁屏播放条判给谁、该不该让App在后台
     // 保活,看的是"主App进程自己有没有一个真正在播放的音频会话"。
-    // 解法是老办法:主App进程自己用AVAudioEngine播一段静音(不发出声音),
-    // 这样主App自己就是"正在播放音频的App",锁屏播放条、后台保活就都跟webview
-    // 里实际放的那首歌没关系了,只要JS这边告诉我们"正在播"就把这个静音也播起来。
-    // 静音是代码里现生成的一小段PCM静音buffer,不需要打包音频文件进Xcode工程,
-    // 也就不会重蹈"插件忘记加进工程"那个坑。
+    // 解法是老办法:主App进程自己用AVAudioEngine播一段极小声量的音频(听不出来,
+    // 但不是数字静音),这样主App自己就是"正在播放音频的App",锁屏播放条、后台保活
+    // 就都跟webview里实际放的那首歌没关系了,只要JS这边告诉我们"正在播"就把这个也播起来。
     private func setupSilentKeepAlive() {
         let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
-        let frameCount = AVAudioFrameCount(format.sampleRate) // 1秒静音,循环播放
+        let frameCount = AVAudioFrameCount(format.sampleRate) // 1秒一循环
         guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return }
         buf.frameLength = frameCount
-        if let data = buf.floatChannelData { memset(data[0], 0, Int(frameCount) * MemoryLayout<Float>.size) }
+        // 实测纯数字静音(全0采样)会被iOS判成"假装在播放"而被系统悄悄掐掉,
+        // 表现就是"有时候有有时候没有"——时灵时不灵。换成一段振幅极小的正弦波
+        // (真的有信号,只是响度低到人耳听不见),iOS就不会再把它当成作弊的静音了。
+        if let data = buf.floatChannelData {
+            let freq: Float = 1000, amp: Float = 0.0008
+            for i in 0..<Int(frameCount) {
+                data[0][i] = amp * sinf(2 * .pi * freq * Float(i) / Float(format.sampleRate))
+            }
+        }
         silentBuffer = buf
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
-        engine.mainMixerNode.outputVolume = 0.0001 // 实际静音,但要>0,有些系统版本对音量为0的会话判定不算"真的在播"
+        engine.mainMixerNode.outputVolume = 1.0 // 响度已经在波形振幅里压得很低了,这里不用再额外调小
     }
 
     private func startSilentKeepAlive() {
+        wantPlaying = true
         guard let buf = silentBuffer else { return }
-        if !engine.isRunning { try? engine.start() }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true, options: [])
+            if !engine.isRunning { try engine.start() }
+        } catch { return }
         if !player.isPlaying {
             player.scheduleBuffer(buf, at: nil, options: .loops, completionHandler: nil)
             player.play()
@@ -62,8 +74,29 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func stopSilentKeepAlive() {
+        wantPlaying = false
         player.stop()
         engine.stop()
+    }
+
+    // 打电话、Siri插话、别的App抢音频这类"中断"过去之后,系统不会帮我们自动把
+    // engine续上,得自己监听中断结束通知,该继续播的话自己重新启动一次。
+    // 这也是之前"有时候有有时候没有"的另一半原因:中断一结束就彻底哑火了,
+    // 一直要等到下一次JS主动调update才会被叫醒。
+    private func setupInterruptionRecovery() {
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self = self,
+                  let info = note.userInfo,
+                  let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeValue)
+            else { return }
+            if type == .ended && self.wantPlaying {
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                self.startSilentKeepAlive()
+            }
+        }
     }
 
     private func setupRemoteCommands() {
