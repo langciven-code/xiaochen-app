@@ -28,6 +28,7 @@ struct PeerStatus {
     var online: Bool
     var batteryLevel: Int?
     var charging: Bool
+    var screenOn: Bool?   // 小玲是安卓,能拿到真实亮屏状态;对方如果是iOS这里永远是nil(系统不给第三方App这个权限)
 }
 
 func fetchPeerStatus(completion: @escaping (PeerStatus?) -> Void) {
@@ -42,12 +43,15 @@ func fetchPeerStatus(completion: @escaping (PeerStatus?) -> Void) {
             completion(nil); return
         }
         let online = (obj["online"] as? [String: Any])?[WIDGET_PEER_ID] != nil
-        var level: Int?; var charging = false
+        var level: Int?; var charging = false; var screenOn: Bool?
         if let batt = obj["battery"] as? [String: Any], let peerBatt = batt[WIDGET_PEER_ID] as? [String: Any] {
             level = peerBatt["level"] as? Int
             charging = (peerBatt["charging"] as? Bool) ?? false
         }
-        completion(PeerStatus(online: online, batteryLevel: level, charging: charging))
+        if let scr = obj["screen"] as? [String: Any], let peerScr = scr[WIDGET_PEER_ID] as? [String: Any] {
+            screenOn = peerScr["is_on"] as? Bool
+        }
+        completion(PeerStatus(online: online, batteryLevel: level, charging: charging, screenOn: screenOn))
     }
     task.resume()
 }
@@ -58,15 +62,16 @@ struct XiaochenEntry: TimelineEntry {
     let peerOnline: Bool
     let peerBattery: Int?
     let peerCharging: Bool
+    let peerScreenOn: Bool?
 }
 
 struct XiaochenProvider: TimelineProvider {
     func placeholder(in context: Context) -> XiaochenEntry {
-        XiaochenEntry(date: Date(), days: loveDaysCount(), peerOnline: false, peerBattery: nil, peerCharging: false)
+        XiaochenEntry(date: Date(), days: loveDaysCount(), peerOnline: false, peerBattery: nil, peerCharging: false, peerScreenOn: nil)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (XiaochenEntry) -> Void) {
-        completion(XiaochenEntry(date: Date(), days: loveDaysCount(), peerOnline: false, peerBattery: nil, peerCharging: false))
+        completion(XiaochenEntry(date: Date(), days: loveDaysCount(), peerOnline: false, peerBattery: nil, peerCharging: false, peerScreenOn: nil))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<XiaochenEntry>) -> Void) {
@@ -76,9 +81,11 @@ struct XiaochenProvider: TimelineProvider {
                 date: Date(), days: days,
                 peerOnline: status?.online ?? false,
                 peerBattery: status?.batteryLevel,
-                peerCharging: status?.charging ?? false
+                peerCharging: status?.charging ?? false,
+                peerScreenOn: status?.screenOn
             )
-            let nextRefresh = Date().addingTimeInterval(15 * 60) // 15分钟刷新一次,够用又不费电
+            // 5分钟刷新一次;iOS自己有预算限制,实际频率可能没这么高,这是能请求到的上限
+            let nextRefresh = Date().addingTimeInterval(5 * 60)
             completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
         }
     }
@@ -99,6 +106,9 @@ struct XiaochenWidgetView: View {
                 if let lvl = entry.peerBattery {
                     Text("\(lvl)%\(entry.peerCharging ? "⚡" : "")").font(.system(size: 11)).foregroundColor(Color(red: 0.63, green: 0.54, blue: 0.37))
                 }
+            }
+            if let screenOn = entry.peerScreenOn {
+                Text(screenOn ? "📱 正在用手机" : "🔒 锁屏中").font(.system(size: 10)).foregroundColor(Color(red: 0.63, green: 0.54, blue: 0.37))
             }
         }
         .padding(14)
