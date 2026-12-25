@@ -88,24 +88,22 @@ struct XiaochenWidgetView: View {
     var entry: XiaochenEntry
 
     var body: some View {
-        ZStack {
-            Color(red: 0.98, green: 0.96, blue: 0.94)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("在一起").font(.system(size: 12)).foregroundColor(Color(red: 0.63, green: 0.54, blue: 0.37))
-                Text("\(entry.days)").font(.system(size: 34, weight: .bold)).foregroundColor(Color(red: 0.29, green: 0.22, blue: 0.13))
-                Text("天").font(.system(size: 12)).foregroundColor(Color(red: 0.63, green: 0.54, blue: 0.37))
-                Spacer()
-                HStack(spacing: 5) {
-                    Circle().fill(entry.peerOnline ? Color.green : Color.gray.opacity(0.5)).frame(width: 7, height: 7)
-                    Text(WIDGET_PEER_NAME).font(.system(size: 11)).foregroundColor(Color(red: 0.29, green: 0.22, blue: 0.13))
-                    if let lvl = entry.peerBattery {
-                        Text("\(lvl)%\(entry.peerCharging ? "⚡" : "")").font(.system(size: 11)).foregroundColor(Color(red: 0.63, green: 0.54, blue: 0.37))
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            Text("在一起").font(.system(size: 12)).foregroundColor(Color(red: 0.63, green: 0.54, blue: 0.37))
+            Text("\(entry.days)").font(.system(size: 34, weight: .bold)).foregroundColor(Color(red: 0.29, green: 0.22, blue: 0.13))
+            Text("天").font(.system(size: 12)).foregroundColor(Color(red: 0.63, green: 0.54, blue: 0.37))
+            Spacer()
+            HStack(spacing: 5) {
+                Circle().fill(entry.peerOnline ? Color.green : Color.gray.opacity(0.5)).frame(width: 7, height: 7)
+                Text(WIDGET_PEER_NAME).font(.system(size: 11)).foregroundColor(Color(red: 0.29, green: 0.22, blue: 0.13))
+                if let lvl = entry.peerBattery {
+                    Text("\(lvl)%\(entry.peerCharging ? "⚡" : "")").font(.system(size: 11)).foregroundColor(Color(red: 0.63, green: 0.54, blue: 0.37))
                 }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .containerBackground(Color(red: 0.98, green: 0.96, blue: 0.94), for: .widget)
     }
 }
 

@@ -15,7 +15,8 @@ else
   main_target = project.targets.find { |t| t.name == 'App' }
   raise "main 'App' target not found" unless main_target
 
-  ext_target = project.new_target(:app_extension, EXT_NAME, :ios, '16.0')
+  # 17.0起才有containerBackground这个API,widget这边单独把最低系统版本提到17
+  ext_target = project.new_target(:app_extension, EXT_NAME, :ios, '17.0')
 
   ext_target.build_configurations.each do |config|
     config.build_settings['PRODUCT_NAME'] = '$(TARGET_NAME)'
