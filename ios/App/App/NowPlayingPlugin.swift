@@ -31,9 +31,32 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     private var loadGen = 0 // 切歌很快时,防止上一首歌的时间回调/播完通知跑到新歌头上
     private var currentTempURL: URL?
     private var title = "", artist = ""
+    private var wantPlaying = false // JS最后一次说的"该不该播",锁屏/解锁这类系统级中断结束后按这个自己续上
 
     override public func load() {
         setupRemoteCommands()
+        setupInterruptionRecovery()
+    }
+
+    // 锁屏/解锁瞬间、Face ID提示音、来电这类"系统中断"会让AVPlayer被动暂停一下,
+    // 中断一结束系统不会帮我们自动续上,得自己监听、该播的话自己重新play(),
+    // 不然就是用户反馈的"解锁手机音乐自动停了一下"。
+    private func setupInterruptionRecovery() {
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self = self,
+                  let info = note.userInfo,
+                  let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeValue)
+            else { return }
+            if type == .ended && self.wantPlaying {
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+                try? AVAudioSession.sharedInstance().setActive(true, options: [])
+                self.player?.play()
+                self.updateNowPlayingState()
+            }
+        }
     }
 
     private func setupRemoteCommands() {
@@ -43,6 +66,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
 
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
+            self?.wantPlaying = true
             self?.player?.play()
             self?.updateNowPlayingState()
             self?.notifyListeners("command", data: ["action": "play"])
@@ -50,6 +74,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         center.pauseCommand.isEnabled = true
         center.pauseCommand.addTarget { [weak self] _ in
+            self?.wantPlaying = false
             self?.player?.pause()
             self?.updateNowPlayingState()
             self?.notifyListeners("command", data: ["action": "pause"])
@@ -58,7 +83,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
         center.togglePlayPauseCommand.isEnabled = true
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             guard let self = self, let p = self.player else { return .success }
-            if p.rate == 0 { p.play() } else { p.pause() }
+            if p.rate == 0 { self.wantPlaying = true; p.play() } else { self.wantPlaying = false; p.pause() }
             self.updateNowPlayingState()
             self.notifyListeners("command", data: ["action": "toggle"])
             return .success
@@ -135,12 +160,14 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func play(_ call: CAPPluginCall) {
+        wantPlaying = true
         player?.play()
         updateNowPlayingState()
         call.resolve()
     }
 
     @objc func pause(_ call: CAPPluginCall) {
+        wantPlaying = false
         player?.pause()
         updateNowPlayingState()
         call.resolve()
@@ -154,6 +181,7 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func stop(_ call: CAPPluginCall) {
+        wantPlaying = false
         player?.pause()
         player = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
