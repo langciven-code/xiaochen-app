@@ -60,13 +60,25 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
         engine.mainMixerNode.outputVolume = 1.0 // 响度已经在波形振幅里压得很低了,这里不用再额外调小
     }
 
-    private func startSilentKeepAlive() {
+    // 实测第一次调用时偶尔会失败(session刚setActive那一瞬间,路由还没真正切换好,
+    // engine.start()会抛一次性的错误),之前失败了就直接放弃,导致"锁屏播放条有时候
+    // 要点两下才出来"——用户手动点一下控制中心、再点一下App里的播放键,相当于帮我们
+    // 又重试了一次。现在失败了就自己延迟重试,不用再靠用户手动点两次。
+    private func startSilentKeepAlive(retriesLeft: Int = 3) {
         wantPlaying = true
         guard let buf = silentBuffer else { return }
         do {
             try AVAudioSession.sharedInstance().setActive(true, options: [])
             if !engine.isRunning { try engine.start() }
-        } catch { return }
+        } catch {
+            if retriesLeft > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self = self, self.wantPlaying else { return }
+                    self.startSilentKeepAlive(retriesLeft: retriesLeft - 1)
+                }
+            }
+            return
+        }
         if !player.isPlaying {
             player.scheduleBuffer(buf, at: nil, options: .loops, completionHandler: nil)
             player.play()
