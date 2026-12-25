@@ -1,6 +1,7 @@
 import Capacitor
 import MediaPlayer
 import AVFoundation
+import UIKit
 
 // "一起听"锁屏/控制中心播放条:之前的做法是让WKWebView的<audio>标签出真正的声音,
 // 主App进程另外搞一个AVAudioEngine播"听不见的音频"来骗系统"我有在播放"——
@@ -37,6 +38,23 @@ public class NowPlayingPlugin: CAPPlugin, CAPBridgedPlugin {
     override public func load() {
         setupRemoteCommands()
         setupInterruptionRecovery()
+        setupForegroundRecovery()
+    }
+
+    // 拿到的诊断数据显示:锁屏期间收到的是type=began、shouldResume=false,从没见过
+    // 对应的type=ended——这说明系统根本不打算用"中断结束"这个信号通知我们恢复
+    // (这个App本身在AppDelegate里为了通话功能把全局AVAudioSession设成了playAndRecord+
+    // videoChat这种更容易被系统收回的模式,锁屏时被系统直接按"隐私/后台录音"那套规则
+    // 摁住了,不会乖乖发ended)。靠AVAudioSession自己的中断通知这条路不可靠,
+    // 干脆换一个必定会触发的信号:App从锁屏解锁、回到前台这一刻(didBecomeActive),
+    // 不管之前是什么原因停的,只要JS说过"该播",这里就直接把session重新抢回来再续播。
+    private func setupForegroundRecovery() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self = self, self.wantPlaying, let p = self.player, p.rate == 0 else { return }
+            self.resumeAfterInterruption()
+        }
     }
 
     // 锁屏/解锁瞬间、Face ID提示音、来电这类"系统中断"会让AVPlayer被动暂停一下,
